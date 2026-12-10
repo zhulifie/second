@@ -93,14 +93,6 @@ sudo cp certs/scaffold.crt /usr/local/share/ca-certificates/scaffold.crt
 sudo update-ca-certificates
 ```
 
-浏览器也可手动导入 `certs/scaffold.crt`。  
-**不要把生产私钥提交进仓库**；`certs/*.p12`、`*.key` 已在 `.gitignore`。
-
-开 HTTPS 后：
-
-- user-service：`https://127.0.0.1:8081`
-- admin-service：`https://127.0.0.1:8082`
-- 前端 `vite.config.js` 代理 target 改成 https，并视情况关闭证书校验（仅开发）
 
 ## 四、编译与测试
 
@@ -412,20 +404,3 @@ mapper.selectDepartmentGroupPage(page, query);
 
 `StatisticsReportExcelExporter` 里：分组后行数为 0 时总页数是 0（仍写表头），否则 `(分组后行数 + 每页条数 - 1) / 每页条数`，从第 1 页到总页数逐页写入。
 
-### 联调
-
-```bash
-# 多 sheet
-curl -s -X POST http://127.0.0.1:8082/api/employees/exports/status-sheets \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -H 'X-Trace-Id: demo-multi-001' -d '{}'
-
-# 统计报表
-curl -s -X POST http://127.0.0.1:8082/api/employees/exports/department-report \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -H 'X-Trace-Id: demo-stats-001' -d '{}'
-
-# 进度、下载和单 sheet 一样
-curl -s http://127.0.0.1:8082/api/exports/{taskId} -H "Authorization: Bearer $TOKEN"
-curl -L -o out.xlsx http://127.0.0.1:8082/api/exports/{taskId}/download -H "Authorization: Bearer $TOKEN"
-```
