@@ -25,10 +25,12 @@ async function login() {
       return
     }
     localStorage.setItem('token', data.data.token)
+    localStorage.setItem('userId', data.data.userId != null ? String(data.data.userId) : '')
     localStorage.setItem('username', data.data.username)
     localStorage.setItem('superAdmin', String(!!data.data.superAdmin))
     localStorage.setItem('permissions', JSON.stringify(data.data.permissions || []))
-    router.push('/')
+    const redirect = typeof router.currentRoute.value.query.redirect === 'string' ? router.currentRoute.value.query.redirect : ''
+    router.push(redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/')
   } catch (e) {
     ElMessage.error(e?.response?.data?.message || e.message)
   } finally {

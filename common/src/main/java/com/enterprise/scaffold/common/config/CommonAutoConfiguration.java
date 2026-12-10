@@ -1,5 +1,10 @@
 package com.enterprise.scaffold.common.config;
 
+import com.enterprise.scaffold.common.approval.ApprovalFlowService;
+import com.enterprise.scaffold.common.approval.ApprovalFlowServiceImpl;
+import com.enterprise.scaffold.common.approval.mapper.ApprovalFlowMapper;
+import com.enterprise.scaffold.common.approval.mapper.ApprovalRecordMapper;
+import com.enterprise.scaffold.common.approval.mapper.ApprovalTodoMapper;
 import com.enterprise.scaffold.common.crypto.CryptoProperties;
 import com.enterprise.scaffold.common.crypto.RequestCryptoFilter;
 import com.enterprise.scaffold.common.vertical.mapper.VerticalFieldMapper;
@@ -19,13 +24,24 @@ import org.springframework.core.Ordered;
 
 @Configuration
 @EnableConfigurationProperties({CryptoProperties.class, VerticalFieldProperties.class})
-@MapperScan("com.enterprise.scaffold.common.vertical.mapper")
+@MapperScan({
+        "com.enterprise.scaffold.common.vertical.mapper",
+        "com.enterprise.scaffold.common.approval.mapper"
+})
 public class CommonAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
     public VerticalFieldService verticalFieldService(VerticalFieldMapper mapper, VerticalFieldProperties properties) {
         return new VerticalFieldServiceImpl(mapper, properties);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public ApprovalFlowService approvalFlowService(ApprovalFlowMapper flowMapper,
+                                                   ApprovalRecordMapper recordMapper,
+                                                   ApprovalTodoMapper todoMapper) {
+        return new ApprovalFlowServiceImpl(flowMapper, recordMapper, todoMapper);
     }
 
     @Bean
