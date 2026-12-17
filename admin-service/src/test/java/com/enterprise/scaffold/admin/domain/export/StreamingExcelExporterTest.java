@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,7 +22,7 @@ public class StreamingExcelExporterTest {
     @Test
     public void writesOnePageAtATimeAndUpdatesProgress() {
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
-        ExportTask task = ExportTask.queued("demo");
+        ExportTask task = ExportTask.queued("demo", 1L, false);
         repository.save(task);
         RecordingHandler handler = new RecordingHandler(task, 25);
         RecordingWriter writer = new RecordingWriter();
@@ -47,7 +48,7 @@ public class StreamingExcelExporterTest {
     @Test
     public void emptyResultStillSucceedsWithoutPaging() {
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
-        ExportTask task = ExportTask.queued("demo");
+        ExportTask task = ExportTask.queued("demo", 1L, false);
         repository.save(task);
         RecordingHandler handler = new RecordingHandler(task, 0);
         RecordingWriter writer = new RecordingWriter();
@@ -65,7 +66,7 @@ public class StreamingExcelExporterTest {
     @Test
     public void writeFailureMarksTaskFailedAndDeletesFile() {
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
-        ExportTask task = ExportTask.queued("demo");
+        ExportTask task = ExportTask.queued("demo", 1L, false);
         repository.save(task);
         RecordingHandler handler = new RecordingHandler(task, 25);
         RecordingWriter writer = new RecordingWriter();
@@ -78,7 +79,50 @@ public class StreamingExcelExporterTest {
 
         assertEquals(ExportTaskStatus.FAILED, task.snapshot().getStatus());
         assertEquals(40, task.snapshot().getProgressPercent());
-        assertTrue(task.snapshot().getErrorMessage().contains("第 2 页写入失败"));
+        // 失败信息只给通用文案，不能带异常原文里的路径/SQL。
+        assertEquals(ExportTask.GENERIC_FAILURE_MESSAGE, task.snapshot().getErrorMessage());
+        assertFalse(task.snapshot().getErrorMessage().contains("/data/secret"));
+        assertFalse(task.snapshot().getErrorMessage().contains("SELECT"));
+        assertEquals(1, storage.deleted);
+        assertEquals(0, storage.completed);
+    }
+
+    @Test
+    public void fewerRowsThanTotalFailsAndDeletesPartialFile() {
+        InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
+        ExportTask task = ExportTask.queued("demo", 1L, false);
+        repository.save(task);
+        RecordingHandler handler = new RecordingHandler(task, 25);
+        handler.fetchable = 20;
+        RecordingWriter writer = new RecordingWriter();
+        RecordingStorage storage = new RecordingStorage();
+        StreamingExcelExporter exporter = new StreamingExcelExporter(
+                storage, new SingleWriterFactory(writer), repository);
+
+        exporter.execute(task.snapshot().getTaskId(), handler, "query", 10);
+
+        assertEquals(ExportTaskStatus.FAILED, task.snapshot().getStatus());
+        assertEquals(ExportTask.INCOMPLETE_FAILURE_MESSAGE, task.snapshot().getErrorMessage());
+        assertEquals(1, storage.deleted);
+        assertEquals(0, storage.completed);
+        assertNull(task.snapshot().getFilePath());
+    }
+
+    @Test
+    public void moreRowsThanTotalAlsoFailsAndDeletesPartialFile() {
+        InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
+        ExportTask task = ExportTask.queued("demo", 1L, false);
+        repository.save(task);
+        RecordingHandler handler = new RecordingHandler(task, 15);
+        handler.fetchable = 25;
+        RecordingStorage storage = new RecordingStorage();
+        StreamingExcelExporter exporter = new StreamingExcelExporter(
+                storage, new SingleWriterFactory(new RecordingWriter()), repository);
+
+        exporter.execute(task.snapshot().getTaskId(), handler, "query", 10);
+
+        assertEquals(ExportTaskStatus.FAILED, task.snapshot().getStatus());
+        assertEquals(ExportTask.INCOMPLETE_FAILURE_MESSAGE, task.snapshot().getErrorMessage());
         assertEquals(1, storage.deleted);
         assertEquals(0, storage.completed);
     }
@@ -86,7 +130,7 @@ public class StreamingExcelExporterTest {
     @Test
     public void rejectsMismatchedQueryType() {
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
-        ExportTask task = ExportTask.queued("demo");
+        ExportTask task = ExportTask.queued("demo", 1L, false);
         repository.save(task);
         RecordingHandler handler = new RecordingHandler(task, 3);
         RecordingWriter writer = new RecordingWriter();
@@ -111,6 +155,8 @@ public class StreamingExcelExporterTest {
     private static final class RecordingHandler implements PagedExportHandler<String, String> {
         private final ExportTask task;
         private final int total;
+        /** 分页实际能查到的条数，默认和 total 一致；改小/改大模拟少数据/多数据。 */
+        private int fetchable;
         private final List<Integer> counts = new ArrayList<Integer>();
         private final List<Integer> pageNumbers = new ArrayList<Integer>();
         private final List<Integer> pageSizes = new ArrayList<Integer>();
@@ -119,6 +165,7 @@ public class StreamingExcelExporterTest {
         private RecordingHandler(ExportTask task, int total) {
             this.task = task;
             this.total = total;
+            this.fetchable = total;
         }
 
         @Override
@@ -158,10 +205,10 @@ public class StreamingExcelExporterTest {
             pageNumbers.add(pageNo);
             pageSizes.add(pageSize);
             int from = (pageNo - 1) * pageSize;
-            if (from >= total) {
+            if (from >= fetchable) {
                 return Collections.emptyList();
             }
-            int size = Math.min(pageSize, total - from);
+            int size = Math.min(pageSize, fetchable - from);
             List<String> page = new ArrayList<String>(size);
             for (int i = 0; i < size; i++) {
                 page.add("row-" + (from + i));
@@ -179,7 +226,8 @@ public class StreamingExcelExporterTest {
         public void write(List<?> rows) {
             writes++;
             if (failOnBatch > 0 && writes == failOnBatch) {
-                throw new IllegalStateException("第 " + failOnBatch + " 页写入失败");
+                throw new IllegalStateException("第 " + failOnBatch
+                        + " 页写入失败: /data/secret/demo.xlsx, SELECT * FROM company_employee");
             }
             batchSizes.add(rows == null ? 0 : rows.size());
         }

@@ -93,7 +93,7 @@ public class ExportRequestedListener {
         if (task == null) {
             return;
         }
-        String message = ex.getMessage();
-        task.fail(message == null || message.trim().isEmpty() ? ex.getClass().getSimpleName() : message);
+        // 失败信息会回传前端，只给通用文案；异常原文已在调用处记入日志。
+        task.fail(ExportTask.GENERIC_FAILURE_MESSAGE);
     }
 }

@@ -53,6 +53,41 @@ public class RoleRepositoryImpl implements RoleRepository {
     }
 
     @Override
+    public Optional<SysRole> findByCode(String roleCode) {
+        return Optional.ofNullable(toDomain(roleMapper.selectOne(
+                Wrappers.<SysRoleDO>lambdaQuery().eq(SysRoleDO::getRoleCode, roleCode))));
+    }
+
+    @Override
+    public Set<Long> findRoleIdsByUserId(Long userId) {
+        Set<Long> ids = new HashSet<Long>();
+        for (SysUserRoleDO link : userRoleMapper.selectList(
+                Wrappers.<SysUserRoleDO>lambdaQuery().eq(SysUserRoleDO::getUserId, userId))) {
+            ids.add(link.getRoleId());
+        }
+        return ids;
+    }
+
+    @Override
+    public Set<Long> findPermissionIdsByUserId(Long userId) {
+        Set<Long> ids = new HashSet<Long>();
+        for (Long roleId : findRoleIdsByUserId(userId)) {
+            ids.addAll(findPermissionIdsByRoleId(roleId));
+        }
+        return ids;
+    }
+
+    @Override
+    public Set<Long> findPermissionIdsByRoleId(Long roleId) {
+        Set<Long> ids = new HashSet<Long>();
+        for (SysRolePermissionDO link : rolePermissionMapper.selectList(
+                Wrappers.<SysRolePermissionDO>lambdaQuery().eq(SysRolePermissionDO::getRoleId, roleId))) {
+            ids.add(link.getPermissionId());
+        }
+        return ids;
+    }
+
+    @Override
     public Set<String> findRoleCodesByUserId(Long userId) {
         Set<String> codes = new HashSet<String>();
         List<SysUserRoleDO> links = userRoleMapper.selectList(Wrappers.<SysUserRoleDO>lambdaQuery().eq(SysUserRoleDO::getUserId, userId));
@@ -92,10 +127,11 @@ public class RoleRepositoryImpl implements RoleRepository {
     @Override
     @Transactional
     public void replaceUserRoles(Long userId, List<Long> roleIds) {
-        userRoleMapper.delete(Wrappers.<SysUserRoleDO>lambdaQuery().eq(SysUserRoleDO::getUserId, userId));
         if (roleIds == null) {
-            return;
+            // null 表示字段缺失，绝不能当作清空；清空必须显式传空列表（应用层已校验，这里兜底）。
+            throw new IllegalArgumentException("roleIds 不能为 null，如需清空请传空列表");
         }
+        userRoleMapper.delete(Wrappers.<SysUserRoleDO>lambdaQuery().eq(SysUserRoleDO::getUserId, userId));
         for (Long roleId : roleIds) {
             SysUserRoleDO row = new SysUserRoleDO();
             row.setUserId(userId);
@@ -107,10 +143,10 @@ public class RoleRepositoryImpl implements RoleRepository {
     @Override
     @Transactional
     public void replaceRolePermissions(Long roleId, List<Long> permissionIds) {
-        rolePermissionMapper.delete(Wrappers.<SysRolePermissionDO>lambdaQuery().eq(SysRolePermissionDO::getRoleId, roleId));
         if (permissionIds == null) {
-            return;
+            throw new IllegalArgumentException("permissionIds 不能为 null，如需清空请传空列表");
         }
+        rolePermissionMapper.delete(Wrappers.<SysRolePermissionDO>lambdaQuery().eq(SysRolePermissionDO::getRoleId, roleId));
         for (Long permissionId : permissionIds) {
             SysRolePermissionDO row = new SysRolePermissionDO();
             row.setRoleId(roleId);

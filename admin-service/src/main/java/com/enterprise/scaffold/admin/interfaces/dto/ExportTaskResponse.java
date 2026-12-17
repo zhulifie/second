@@ -1,7 +1,8 @@
 package com.enterprise.scaffold.admin.interfaces.dto;
 
 /**
- * 提交和查询进度共用的响应。
+ * 提交和查询进度共用的响应。不包含服务器上的文件路径，
+ * 下载走 {@code GET /api/exports/{taskId}/download}。
  */
 public class ExportTaskResponse {
 
@@ -9,17 +10,15 @@ public class ExportTaskResponse {
     private final String exportCode;
     private final String status;
     private final int progressPercent;
-    private final String filePath;
     private final String errorMessage;
     private final String createdTime;
 
     public ExportTaskResponse(String taskId, String exportCode, String status, int progressPercent,
-                              String filePath, String errorMessage, String createdTime) {
+                              String errorMessage, String createdTime) {
         this.taskId = taskId;
         this.exportCode = exportCode;
         this.status = status;
         this.progressPercent = progressPercent;
-        this.filePath = filePath;
         this.errorMessage = errorMessage;
         this.createdTime = createdTime;
     }
@@ -38,10 +37,6 @@ public class ExportTaskResponse {
 
     public int getProgressPercent() {
         return progressPercent;
-    }
-
-    public String getFilePath() {
-        return filePath;
     }
 
     public String getErrorMessage() {

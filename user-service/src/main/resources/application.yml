@@ -1,9 +1,11 @@
+# 密钥类配置一律无可用默认值：必须由环境变量注入（本地开发见 scripts/gen-dev-keys.sh 生成的 .env.local）。
+# 空默认仅为让占位符可解析，缺失/为空时由代码侧校验 fail-fast，禁止回退到任何内置开发密钥。
 server:
   port: ${USER_SERVER_PORT:8081}
   ssl:
     enabled: ${SSL_ENABLED:false}
-    key-store: ${SSL_KEYSTORE:classpath:keystore.p12}
-    key-store-password: ${SSL_KEYSTORE_PASSWORD:changeit}
+    key-store: ${SSL_KEYSTORE:}
+    key-store-password: ${SSL_KEYSTORE_PASSWORD:}
     key-store-type: PKCS12
     key-alias: ${SSL_KEY_ALIAS:scaffold}
 
@@ -12,29 +14,41 @@ spring:
     name: user-service
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
+    # 默认 URL 仅供本机开发（useSSL=false）；生产必须显式设置 USER_DB_URL 并启用 SSL，见 prod 段与 README。
     url: ${USER_DB_URL:jdbc:mysql://127.0.0.1:3306/admin_user?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
-    username: ${DB_USERNAME:root}
-    password: ${DB_PASSWORD:root}
+    username: ${DB_USERNAME:}
+    password: ${DB_PASSWORD:}
   redis:
     host: ${REDIS_HOST:127.0.0.1}
     port: ${REDIS_PORT:6379}
+    password: ${REDIS_PASSWORD:}
   flyway:
     enabled: true
     locations: classpath:db/migration
-
   jackson:
     time-zone: Asia/Shanghai
 
-# 默认关闭 Kafka 自动配置监听，避免本机没有 Kafka 时起不来；验证时再开
 scaffold:
   jwt:
-    secret: ${JWT_SECRET:dev-only-change-me-please-32bytes-min}
+    secret: ${JWT_SECRET:}
     expire-seconds: 7200
   login:
     max-fail: 5
     lock-seconds: 600
-  service-token: ${SERVICE_TOKEN:dev-service-token-change-me}
+  service-token: ${SERVICE_TOKEN:}
+  # 库内敏感字段 AES 密钥（Base64），必填，无默认
+  db:
+    aes-key-base64: ${DB_AES_KEY_BASE64:}
+  # 首启引导管理员：仅在无管理员时由代码侧创建，登录后强制改密；创建后应移除 BOOTSTRAP_ADMIN_PASSWORD
+  bootstrap-admin:
+    username: ${BOOTSTRAP_ADMIN_USERNAME:}
+    password: ${BOOTSTRAP_ADMIN_PASSWORD:}
+  # CORS 白名单（逗号分隔的完整 Origin）。默认仅本地前端开发源；生产必须显式设置 CORS_ALLOWED_ORIGINS，
+  # 未设置时 prod 段将其置空（不开放任何跨域来源，同源部署不受影响）。禁止使用 *。
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://127.0.0.1:5173,http://localhost:5173}
   crypto:
+    # 应用层出入参加密只是纵深防御，传输机密性靠 TLS；开启时须同时配置 RSA 密钥对且前端 VITE_CRYPTO_ENABLED=true
     enabled: ${CRYPTO_ENABLED:false}
     rsa-private-key-pem: ${RSA_PRIVATE_KEY:}
     rsa-public-key-pem: ${RSA_PUBLIC_KEY:}
@@ -61,10 +75,13 @@ management:
     health:
       show-details: never
 
+# Swagger 默认关闭，仅 dev profile 开启（见下方 dev 文档段）
 springdoc:
   api-docs:
+    enabled: false
     path: /v3/api-docs
   swagger-ui:
+    enabled: false
     path: /swagger-ui.html
 
 logging:
@@ -72,3 +89,55 @@ logging:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} [service=%X{serviceName} traceId=%X{traceId}] %sensitiveMsg%n"
   level:
     com.enterprise.scaffold: INFO
+
+---
+# 本地开发：SPRING_PROFILES_ACTIVE=dev 时开启 Swagger（其余配置沿用上段，密钥仍须经 .env.local 注入）
+spring:
+  config:
+    activate:
+      on-profile: dev
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+
+---
+# 生产：强制 TLS、关闭 Swagger、开启应用层加密（纵深防御，不替代 TLS）。
+# 关键变量无默认：未设置时占位符无法解析，启动直接失败（fail-fast），不会带弱配置上线。
+spring:
+  config:
+    activate:
+      on-profile: prod
+  datasource:
+    # 必须显式提供，且 URL 须含 useSSL=true（建议 sslMode=VERIFY_IDENTITY 并配置 trustStore），见 README
+    url: ${USER_DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+  redis:
+    password: ${REDIS_PASSWORD}
+server:
+  ssl:
+    enabled: true
+    key-store: ${SSL_KEYSTORE}
+    key-store-password: ${SSL_KEYSTORE_PASSWORD}
+    key-store-type: PKCS12
+    key-alias: ${SSL_KEY_ALIAS:scaffold}
+scaffold:
+  jwt:
+    secret: ${JWT_SECRET}
+  service-token: ${SERVICE_TOKEN}
+  db:
+    aes-key-base64: ${DB_AES_KEY_BASE64}
+  cors:
+    # 生产无本地开发源兜底：未设置 CORS_ALLOWED_ORIGINS 即不开放跨域
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:}
+  crypto:
+    enabled: true
+    rsa-private-key-pem: ${RSA_PRIVATE_KEY}
+    rsa-public-key-pem: ${RSA_PUBLIC_KEY}
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

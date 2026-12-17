@@ -2,6 +2,7 @@ package com.enterprise.scaffold.common.http;
 
 import com.enterprise.scaffold.common.api.BizException;
 import com.enterprise.scaffold.common.api.ErrorCode;
+import com.enterprise.scaffold.common.crypto.SecretPolicy;
 import com.enterprise.scaffold.common.security.ServiceAuthConstants;
 import com.enterprise.scaffold.common.trace.TraceContext;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -24,7 +25,8 @@ public class OkHttpSupport {
 
     public OkHttpSupport(ObjectMapper objectMapper, String serviceToken, long connectTimeoutMs, long readTimeoutMs) {
         this.objectMapper = objectMapper;
-        this.serviceToken = serviceToken;
+        // 服务间令牌 fail-fast：为空/过短/已知开发默认值时拒绝构造（即拒绝启动）。
+        this.serviceToken = SecretPolicy.requireServiceToken(serviceToken);
         this.client = new OkHttpClient.Builder()
                 .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
                 .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
@@ -53,9 +55,7 @@ public class OkHttpSupport {
 
     private void applyHeaders(Request.Builder builder, String userBearerToken) {
         builder.header(TraceContext.TRACE_HEADER, TraceContext.currentTraceId());
-        if (serviceToken != null && !serviceToken.isEmpty()) {
-            builder.header(ServiceAuthConstants.SERVICE_TOKEN_HEADER, serviceToken);
-        }
+        builder.header(ServiceAuthConstants.SERVICE_TOKEN_HEADER, serviceToken);
         if (userBearerToken != null && !userBearerToken.isEmpty()) {
             if (userBearerToken.startsWith(ServiceAuthConstants.BEARER_PREFIX)) {
                 builder.header(ServiceAuthConstants.USER_TOKEN_HEADER, userBearerToken);
@@ -63,8 +63,8 @@ public class OkHttpSupport {
                 builder.header(ServiceAuthConstants.USER_TOKEN_HEADER, ServiceAuthConstants.BEARER_PREFIX + userBearerToken);
             }
         }
-        // 内部调用跳过出入参加密
-        builder.header("X-Skip-Crypto", "true");
+        // 不再发送 X-Skip-Crypto：内部调用应走 /internal/ 路径（加密过滤器固定排除）
+        // 并靠 X-Service-Token 鉴权，不能靠可伪造的跳过加密头。
     }
 
     private <T> T execute(Request request, TypeReference<T> type) {

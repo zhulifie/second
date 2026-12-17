@@ -9,6 +9,10 @@ import com.enterprise.scaffold.admin.domain.task.ExportTask;
 import com.enterprise.scaffold.admin.domain.task.ExportTaskNotFoundException;
 import com.enterprise.scaffold.admin.domain.task.ExportTaskRepository;
 import com.enterprise.scaffold.admin.domain.task.ExportTaskStatus;
+import com.enterprise.scaffold.common.api.BizException;
+import com.enterprise.scaffold.common.api.ErrorCode;
+import com.enterprise.scaffold.common.security.LoginUser;
+import com.enterprise.scaffold.common.security.UserContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -21,6 +25,12 @@ import java.util.concurrent.RejectedExecutionException;
 /**
  * 导出用例。提交时只把任务放进内存并发布事件，不调用线程池的 execute。
  * 进度查询和下载与具体导出类型无关。
+ *
+ * <p>任务归属：提交时从当前登录用户（{@link UserContext}，由鉴权过滤器写入）
+ * 记录提交人；查询和下载只允许提交人本人，当前用户是超级管理员时可以访问
+ * 他人的任务。不符合归属时按“任务不存在”抛 {@link ExportTaskNotFoundException}
+ * （404 语义），不暴露任务是否存在；未登录由 {@link UserContext#require()}
+ * 按现有机制抛 401。
  */
 @Service
 public class ExportApplicationService {
@@ -51,15 +61,19 @@ public class ExportApplicationService {
         if (query != null && queryType != null && !queryType.isInstance(query)) {
             throw new IllegalArgumentException("查询参数类型不匹配，期望 " + queryType.getName());
         }
-        ExportTask task = ExportTask.queued(exportCode);
+        LoginUser currentUser = UserContext.require();
+        if (currentUser.getUserId() == null) {
+            // 没有用户 id 就无法记录归属，之后本人也查不到自己的任务，按未登录处理。
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        }
+        ExportTask task = ExportTask.queued(exportCode, currentUser.getUserId(), currentUser.isSuperAdmin());
         taskRepository.save(task);
         try {
             eventPublisher.publishEvent(new ExportRequestedEvent(this, task.snapshot().getTaskId(), exportCode, query));
         } catch (RuntimeException ex) {
-            String message = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-            if (isRejected(ex)) {
-                message = "导出线程池已满，请稍后重试";
-            }
+            // 失败信息会回传前端，只给通用文案；异常原文只进下面的日志。
+            String message = isRejected(ex) ? "导出线程池已满，请稍后重试"
+                    : ExportTask.GENERIC_FAILURE_MESSAGE;
             task.fail(message);
             log.error("导出事件未能交给异步监听器, taskId={}", task.snapshot().getTaskId(), ex);
             if (!isRejected(ex)) {
@@ -72,11 +86,17 @@ public class ExportApplicationService {
     }
 
     public ExportTask requireTask(String taskId) {
+        LoginUser currentUser = UserContext.require();
         if (taskId == null || taskId.trim().isEmpty()) {
             throw new ExportTaskNotFoundException(taskId);
         }
-        return taskRepository.findById(taskId.trim())
+        ExportTask task = taskRepository.findById(taskId.trim())
                 .orElseThrow(() -> new ExportTaskNotFoundException(taskId));
+        if (!task.canBeAccessedBy(currentUser.getUserId(), currentUser.isSuperAdmin())) {
+            // 他人的任务按不存在处理，避免通过任务号探测任务是否存在。
+            throw new ExportTaskNotFoundException(taskId);
+        }
+        return task;
     }
 
     public Path requireDownloadableFile(String taskId) {

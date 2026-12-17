@@ -62,6 +62,14 @@ public class UserRepositoryImpl implements UserRepository {
         userMapper.updateById(toDo(user));
     }
 
+    @Override
+    public boolean existsEnabledSuperAdmin() {
+        LambdaQueryWrapper<SysUserDO> wrapper = Wrappers.lambdaQuery();
+        wrapper.eq(SysUserDO::getSuperAdmin, 1).eq(SysUserDO::getStatus, 1);
+        Number count = userMapper.selectCount(wrapper);
+        return count != null && count.longValue() > 0;
+    }
+
     private LambdaQueryWrapper<SysUserDO> likeWrapper(String usernameLike) {
         LambdaQueryWrapper<SysUserDO> wrapper = Wrappers.lambdaQuery();
         if (usernameLike != null && !usernameLike.trim().isEmpty()) {
@@ -83,6 +91,7 @@ public class UserRepositoryImpl implements UserRepository {
         user.setEmail(row.getEmail());
         user.setStatus(row.getStatus());
         user.setSuperAdmin(row.getSuperAdmin() != null && row.getSuperAdmin() == 1);
+        user.setMustChangePassword(row.getMustChangePassword() != null && row.getMustChangePassword() == 1);
         user.setCreatedTime(row.getCreatedTime());
         user.setUpdatedTime(row.getUpdatedTime());
         return user;
@@ -98,6 +107,7 @@ public class UserRepositoryImpl implements UserRepository {
         row.setEmail(user.getEmail());
         row.setStatus(user.getStatus());
         row.setSuperAdmin(user.isSuperAdmin() ? 1 : 0);
+        row.setMustChangePassword(user.isMustChangePassword() ? 1 : 0);
         row.setCreatedTime(user.getCreatedTime());
         row.setUpdatedTime(user.getUpdatedTime());
         return row;

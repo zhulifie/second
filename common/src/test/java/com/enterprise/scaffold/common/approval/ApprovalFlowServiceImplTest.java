@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -324,6 +325,115 @@ public class ApprovalFlowServiceImplTest {
         PageResponse<ApprovalTodoView> page = service.pageMyTodos("PENDING", 1, 10);
         assertTrue(page.getTotal() >= 1);
         assertEquals(ApprovalTodoStatus.PENDING.name(), page.getRecords().get(0).getStatus());
+    }
+
+    // ---------- 禁自批 ----------
+
+    @Test
+    public void submitFirstHandlerCannotBeApplicant() {
+        loginAs(APPLICANT);
+        BizException ex = assertThrows(BizException.class, new org.junit.jupiter.api.function.Executable() {
+            @Override
+            public void execute() {
+                service.submit(submitCmd("LEAVE", "L-SELF-0", "请假", APPLICANT));
+            }
+        });
+        assertEquals(ErrorCode.BAD_REQUEST, ex.getErrorCode());
+        assertNull(storedFlow);
+    }
+
+    @Test
+    public void submitNextToApplicantIsRejected() {
+        loginAs(APPLICANT);
+        final Long flowId = service.submit(submitCmd("LEAVE", "L-SELF-1", "请假", HANDLER_A)).getId();
+
+        loginAs(HANDLER_A);
+        BizException ex = assertThrows(BizException.class, new org.junit.jupiter.api.function.Executable() {
+            @Override
+            public void execute() {
+                service.submitNext(flowId, APPLICANT, "转回发起人自己审");
+            }
+        });
+        assertEquals(ErrorCode.BAD_REQUEST, ex.getErrorCode());
+        // 流程不受影响：仍在审批中、当前处理人还是 A、A 的待办还在、没有给发起人建待办
+        assertEquals(ApprovalFlowStatus.APPROVING.name(), storedFlow.getStatus());
+        assertEquals(HANDLER_A, storedFlow.getCurrentHandlerId());
+        assertEquals(1, pendingCountFor(HANDLER_A));
+        assertEquals(0, pendingCountFor(APPLICANT));
+        assertEquals(1, storedRecords.size());
+    }
+
+    @Test
+    public void applicantCannotApproveOwnFlowEvenWhenCurrentHandler() {
+        loginAs(APPLICANT);
+        final Long flowId = service.submit(submitCmd("LEAVE", "L-SELF-2", "请假", HANDLER_A)).getId();
+        // 模拟历史脏数据：待办 / 当前处理人已被转给发起人自己
+        storedFlow.setCurrentHandlerId(APPLICANT);
+
+        loginAs(APPLICANT);
+        BizException approve = assertThrows(BizException.class, new org.junit.jupiter.api.function.Executable() {
+            @Override
+            public void execute() {
+                service.approve(flowId, "自己批自己");
+            }
+        });
+        assertEquals(ErrorCode.FORBIDDEN, approve.getErrorCode());
+
+        BizException reject = assertThrows(BizException.class, new org.junit.jupiter.api.function.Executable() {
+            @Override
+            public void execute() {
+                service.reject(flowId, "自己拒自己");
+            }
+        });
+        assertEquals(ErrorCode.FORBIDDEN, reject.getErrorCode());
+
+        BizException returned = assertThrows(BizException.class, new org.junit.jupiter.api.function.Executable() {
+            @Override
+            public void execute() {
+                service.returnToApplicant(flowId, "自己退回自己");
+            }
+        });
+        assertEquals(ErrorCode.FORBIDDEN, returned.getErrorCode());
+
+        BizException next = assertThrows(BizException.class, new org.junit.jupiter.api.function.Executable() {
+            @Override
+            public void execute() {
+                service.submitNext(flowId, HANDLER_B, "发起人转交");
+            }
+        });
+        assertEquals(ErrorCode.FORBIDDEN, next.getErrorCode());
+
+        // 四个动作都被拦下，流程状态与流水不变
+        assertEquals(ApprovalFlowStatus.APPROVING.name(), storedFlow.getStatus());
+        assertEquals(1, storedRecords.size());
+    }
+
+    @Test
+    public void applicantCannotApproveOwnFlowWhenNotCurrentHandler() {
+        loginAs(APPLICANT);
+        final Long flowId = service.submit(submitCmd("LEAVE", "L-SELF-3", "请假", HANDLER_A)).getId();
+        // 发起人直接调审批接口（当前处理人是 A）
+        BizException ex = assertThrows(BizException.class, new org.junit.jupiter.api.function.Executable() {
+            @Override
+            public void execute() {
+                service.approve(flowId, "发起人直接审批");
+            }
+        });
+        assertEquals(ErrorCode.FORBIDDEN, ex.getErrorCode());
+        assertEquals(ApprovalFlowStatus.APPROVING.name(), storedFlow.getStatus());
+    }
+
+    @Test
+    public void normalChainSubmitNextThenApproveStillWorks() {
+        loginAs(APPLICANT);
+        Long flowId = service.submit(submitCmd("LEAVE", "L-SELF-4", "请假", HANDLER_A)).getId();
+        loginAs(HANDLER_A);
+        service.submitNext(flowId, HANDLER_B, "请 B 继续审");
+        loginAs(HANDLER_B);
+        ApprovalFlowView approved = service.approve(flowId, "同意");
+        assertEquals(ApprovalFlowStatus.APPROVED.name(), approved.getStatus());
+        assertEquals(1, doneCountFor(HANDLER_A));
+        assertEquals(1, doneCountFor(HANDLER_B));
     }
 
     // ---------- 查看流程的水平权限 ----------

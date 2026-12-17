@@ -1,6 +1,8 @@
 package com.enterprise.scaffold.user.interfaces.rest;
 
 import com.enterprise.scaffold.common.api.ApiResponse;
+import com.enterprise.scaffold.common.api.BizException;
+import com.enterprise.scaffold.common.api.ErrorCode;
 import com.enterprise.scaffold.common.api.PageRequest;
 import com.enterprise.scaffold.common.api.PageResponse;
 import com.enterprise.scaffold.common.security.RequirePermission;
@@ -37,7 +39,10 @@ public class RoleController {
 
     @PutMapping("/{id}/permissions")
     @RequirePermission("role:assign")
-    public ApiResponse<Void> assign(@PathVariable Long id, @RequestBody AssignPermRequest request) {
+    public ApiResponse<Void> assign(@PathVariable Long id, @RequestBody(required = false) AssignPermRequest request) {
+        if (request == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请求体不能为空；如需清空权限请传 {\"permissionIds\":[]}");
+        }
         roleApplicationService.assignPermissions(id, request.getPermissionIds());
         return ApiResponse.ok();
     }

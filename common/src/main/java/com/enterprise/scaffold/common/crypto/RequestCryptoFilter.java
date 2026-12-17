@@ -29,12 +29,16 @@ import java.util.concurrent.TimeUnit;
  * 出入参加密过滤器：
  * 请求头 X-AES-Key = RSA(AES密钥)，X-Timestamp、X-Nonce 防重放；
  * 请求体/响应体为 AES-GCM Base64 密文（仅对 JSON）。
+ *
+ * <p>路径语义：enabled=true 时，命中 include-path-prefixes 且未命中 exclude-paths 的请求
+ * 必须走加密；/internal/（服务间调用，靠 X-Service-Token 鉴权）与 /api/crypto/public-key
+ * （前端取公钥的入口）固定排除，不受配置影响。除此之外没有任何请求头可以跳过加密——
+ * 旧的 X-Skip-Crypto 头已删除信任逻辑，带该头的请求与普通请求同等对待。</p>
  */
 public class RequestCryptoFilter extends OncePerRequestFilter {
     public static final String HEADER_AES_KEY = "X-AES-Key";
     public static final String HEADER_TIMESTAMP = "X-Timestamp";
     public static final String HEADER_NONCE = "X-Nonce";
-    public static final String HEADER_SKIP = "X-Skip-Crypto";
 
     private final CryptoProperties properties;
     private final StringRedisTemplate redisTemplate;
@@ -45,32 +49,47 @@ public class RequestCryptoFilter extends OncePerRequestFilter {
         this.properties = properties;
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
-        this.privateKey = (properties.getRsaPrivateKeyPem() == null || properties.getRsaPrivateKeyPem().trim().isEmpty())
-                ? null : RsaUtils.loadPrivateKey(properties.getRsaPrivateKeyPem().replace("\\n", "\n"));
+        if (properties.isEnabled()) {
+            // fail-fast：开启加密却没有 RSA 私钥时拒绝启动，不能静默降级为明文。
+            if (properties.getRsaPrivateKeyPem() == null || properties.getRsaPrivateKeyPem().trim().isEmpty()) {
+                throw new IllegalStateException(
+                        "scaffold.crypto.enabled=true 但未配置 RSA 私钥（scaffold.crypto.rsa-private-key-pem / RSA_PRIVATE_KEY），拒绝启动");
+            }
+            this.privateKey = RsaUtils.loadPrivateKey(properties.getRsaPrivateKeyPem().replace("\\n", "\n"));
+        } else {
+            this.privateKey = null;
+        }
     }
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        if (!properties.isEnabled() || privateKey == null) {
-            return true;
-        }
-        if ("true".equalsIgnoreCase(request.getHeader(HEADER_SKIP))) {
+        if (!properties.isEnabled()) {
             return true;
         }
         String path = request.getRequestURI();
+        // 固定排除：内部服务调用（service-token 鉴权）与公钥下发入口。
+        if (path.startsWith("/internal/") || "/api/crypto/public-key".equals(path)) {
+            return true;
+        }
         for (String exclude : split(properties.getExcludePaths())) {
-            if (path.startsWith(exclude)) {
+            if (matchesPath(path, exclude)) {
                 return true;
             }
         }
-        boolean matched = false;
         for (String prefix : split(properties.getIncludePathPrefixes())) {
-            if (path.startsWith(prefix)) {
-                matched = true;
-                break;
+            if (matchesPath(path, prefix)) {
+                return false;
             }
         }
-        return !matched;
+        return true;
+    }
+
+    /** 路径前缀匹配按段边界："/actuator" 命中 "/actuator" 与 "/actuator/health"，不命中 "/actuatorX"。 */
+    private static boolean matchesPath(String path, String prefix) {
+        if (prefix.endsWith("/")) {
+            return path.startsWith(prefix);
+        }
+        return path.equals(prefix) || path.startsWith(prefix + "/");
     }
 
     @Override

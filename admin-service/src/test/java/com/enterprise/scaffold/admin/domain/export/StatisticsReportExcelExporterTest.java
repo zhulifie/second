@@ -34,7 +34,7 @@ public class StatisticsReportExcelExporterTest {
     @Test
     public void countIsGroupedRowsAndPagesHaveNoDuplicatesOrGaps() {
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
-        ExportTask task = ExportTask.queued("department-statistics-report");
+        ExportTask task = ExportTask.queued("department-statistics-report", 1L, false);
         repository.save(task);
         GroupedHandler handler = new GroupedHandler(DETAIL_DEPARTMENTS);
         RecordingWriter writer = new RecordingWriter();
@@ -62,7 +62,7 @@ public class StatisticsReportExcelExporterTest {
     @Test
     public void emptyReportStillWritesHeader() {
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
-        ExportTask task = ExportTask.queued("department-statistics-report");
+        ExportTask task = ExportTask.queued("department-statistics-report", 1L, false);
         repository.save(task);
         GroupedHandler handler = new GroupedHandler(Collections.<String>emptyList());
         RecordingWriter writer = new RecordingWriter();
@@ -77,8 +77,31 @@ public class StatisticsReportExcelExporterTest {
         assertEquals(ExportTaskStatus.SUCCESS, task.snapshot().getStatus());
     }
 
+    @Test
+    public void fewerGroupedRowsThanTotalFailsAndDeletesPartialFile() {
+        InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
+        ExportTask task = ExportTask.queued("department-statistics-report", 1L, false);
+        repository.save(task);
+        GroupedHandler handler = new GroupedHandler(DETAIL_DEPARTMENTS);
+        // 分组后实际 5 行，但 count 报 7 行：分页只能查到 5 行，少数据必须失败。
+        handler.reportedTotal = 7L;
+        RecordingWriter writer = new RecordingWriter();
+        NoopStorage storage = new NoopStorage();
+
+        StatisticsReportExcelExporter exporter = new StatisticsReportExcelExporter(
+                storage, new SingleWriterFactory(writer), repository);
+        exporter.execute(task.snapshot().getTaskId(), handler, "q", 2);
+
+        assertEquals(ExportTaskStatus.FAILED, task.snapshot().getStatus());
+        assertEquals(ExportTask.INCOMPLETE_FAILURE_MESSAGE, task.snapshot().getErrorMessage());
+        assertEquals(1, storage.deleted);
+        assertEquals(0, storage.completed);
+    }
+
     private static final class GroupedHandler implements StatisticsReportExportHandler<String, String> {
         private final List<String> details;
+        /** count 返回值，默认是分组后行数；改大模拟分页结果少于总数。 */
+        private Long reportedTotal;
         private long lastCount = -1L;
         private final List<Integer> pageNumbers = new ArrayList<Integer>();
 
@@ -118,7 +141,7 @@ public class StatisticsReportExcelExporterTest {
 
         @Override
         public long count(String query) {
-            lastCount = groupedDepartments().size();
+            lastCount = reportedTotal == null ? groupedDepartments().size() : reportedTotal.longValue();
             return lastCount;
         }
 
@@ -173,6 +196,9 @@ public class StatisticsReportExcelExporterTest {
     }
 
     private static final class NoopStorage implements FileStorage {
+        private int completed;
+        private int deleted;
+
         @Override
         public Path allocate(String fileName) {
             return Paths.get(fileName);
@@ -180,6 +206,7 @@ public class StatisticsReportExcelExporterTest {
 
         @Override
         public String complete(Path writtenFile) {
+            completed++;
             return "/data/" + writtenFile.getFileName();
         }
 
@@ -190,6 +217,7 @@ public class StatisticsReportExcelExporterTest {
 
         @Override
         public void deleteQuietly(Path file) {
+            deleted++;
         }
     }
 }

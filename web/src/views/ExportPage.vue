@@ -29,7 +29,7 @@ const submitting = ref(false)
 async function submit() {
   submitting.value = true
   try {
-    const { data } = await adminHttp.post('/api/employees/exports', { name: name.value, department: department.value }, { skipCrypto: true })
+    const { data } = await adminHttp.post('/api/employees/exports', { name: name.value, department: department.value })
     if (data.code !== 0) return ElMessage.error(data.message)
     taskId.value = data.data.taskId
     status.value = data.data.status
@@ -43,7 +43,7 @@ async function submit() {
 }
 async function refresh() {
   if (!taskId.value) return
-  const { data } = await adminHttp.get(`/api/exports/${taskId.value}`, { skipCrypto: true })
+  const { data } = await adminHttp.get(`/api/exports/${taskId.value}`)
   if (data.code !== 0) return ElMessage.error(data.message)
   status.value = data.data.status
   progress.value = data.data.progressPercent || 0
@@ -56,7 +56,7 @@ function poll() {
   }, 800)
 }
 async function download() {
-  const res = await adminHttp.get(`/api/exports/${taskId.value}/download`, { responseType: 'blob', skipCrypto: true })
+  const res = await adminHttp.get(`/api/exports/${taskId.value}/download`, { responseType: 'blob' })
   const url = URL.createObjectURL(res.data)
   const a = document.createElement('a')
   a.href = url

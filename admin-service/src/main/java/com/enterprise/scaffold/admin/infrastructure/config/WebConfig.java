@@ -12,8 +12,15 @@ import org.springframework.core.Ordered;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
+import java.util.ArrayList;
+import java.util.List;
+
 @Configuration
 public class WebConfig implements WebMvcConfigurer {
+    /** CORS 白名单：逗号分隔的完整 Origin，来自环境变量 CORS_ALLOWED_ORIGINS（见 application.yml）。为空表示不开放跨域。 */
+    @Value("${scaffold.cors.allowed-origins:}")
+    private String corsAllowedOrigins;
+
     @Value("${spring.application.name:admin-service}")
     private String serviceName;
 
@@ -37,10 +44,25 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {
+        List<String> origins = new ArrayList<String>();
+        if (corsAllowedOrigins != null) {
+            for (String origin : corsAllowedOrigins.split(",")) {
+                String trimmed = origin.trim();
+                // 白名单只接受完整 Origin，拒绝通配符，避免带凭证跨域全开
+                if (!trimmed.isEmpty() && !"*".equals(trimmed)) {
+                    origins.add(trimmed);
+                }
+            }
+        }
+        if (origins.isEmpty()) {
+            return;
+        }
         registry.addMapping("/**")
-                .allowedOriginPatterns("*")
-                .allowedMethods("*")
-                .allowedHeaders("*")
+                .allowedOrigins(origins.toArray(new String[0]))
+                .allowedMethods("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
+                .allowedHeaders("Authorization", "Content-Type", "X-Trace-Id",
+                        "X-AES-Key", "X-Timestamp", "X-Nonce")
+                .exposedHeaders("X-Trace-Id")
                 .allowCredentials(true)
                 .maxAge(3600);
     }

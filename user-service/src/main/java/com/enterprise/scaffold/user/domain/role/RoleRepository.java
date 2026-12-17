@@ -7,6 +7,10 @@ import java.util.Set;
 public interface RoleRepository {
     List<SysRole> findAll();
     Optional<SysRole> findById(Long id);
+    Optional<SysRole> findByCode(String roleCode);
+    Set<Long> findRoleIdsByUserId(Long userId);
+    Set<Long> findPermissionIdsByUserId(Long userId);
+    Set<Long> findPermissionIdsByRoleId(Long roleId);
     Set<String> findRoleCodesByUserId(Long userId);
     Set<String> findPermissionCodesByUserId(Long userId);
     Set<String> findPermissionCodesByRoleId(Long roleId);
