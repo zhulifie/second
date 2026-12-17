@@ -1,6 +1,8 @@
 package com.enterprise.scaffold.user.interfaces.rest;
 
 import com.enterprise.scaffold.common.api.ApiResponse;
+import com.enterprise.scaffold.common.api.BizException;
+import com.enterprise.scaffold.common.api.ErrorCode;
 import com.enterprise.scaffold.common.api.PageRequest;
 import com.enterprise.scaffold.common.api.PageResponse;
 import com.enterprise.scaffold.common.security.RequirePermission;
@@ -53,7 +55,10 @@ public class UserController {
 
     @PutMapping("/{id}/roles")
     @RequirePermission("role:assign")
-    public ApiResponse<Void> assignRoles(@PathVariable Long id, @RequestBody AssignRolesRequest request) {
+    public ApiResponse<Void> assignRoles(@PathVariable Long id, @RequestBody(required = false) AssignRolesRequest request) {
+        if (request == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请求体不能为空；如需清空角色请传 {\"roleIds\":[]}");
+        }
         userApplicationService.assignRoles(id, request.getRoleIds());
         return ApiResponse.ok();
     }

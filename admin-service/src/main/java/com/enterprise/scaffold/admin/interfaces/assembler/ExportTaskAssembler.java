@@ -20,7 +20,7 @@ public final class ExportTaskAssembler {
                 snapshot.getExportCode(),
                 snapshot.getStatus().name(),
                 snapshot.getProgressPercent(),
-                snapshot.getFilePath(),
+                // errorMessage 只存通用文案（见 ExportTask.fail），不含异常原文，可以回传。
                 snapshot.getErrorMessage(),
                 createdTime);
     }

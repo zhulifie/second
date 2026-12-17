@@ -34,7 +34,7 @@ function goBack() {
   }
 }
 async function logout() {
-  try { await userHttp.post('/api/auth/logout', {}, { skipCrypto: true }) } catch (e) {}
+  try { await userHttp.post('/api/auth/logout', {}) } catch (e) {}
   localStorage.clear()
   router.push({ path: '/login', query: { redirect: '/m/todos' } })
 }

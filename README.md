@@ -28,61 +28,86 @@
 - 用户服务：`com.enterprise.scaffold.user.interfaces` / `application` / `domain` / `infrastructure`
 - 后台业务服务：`com.enterprise.scaffold.admin.interfaces` / `application` / `domain` / `infrastructure`
 
-## 一、本机准备
+## 一、本机准备与密钥（无默认凭证）
 
 1. JDK 8（编译目标 class major 52）
 2. Maven 3.8+
 3. Node.js 18+（前端）
 4. MySQL 8 或 MariaDB、Redis
 5. （可选）Docker / Docker Compose：一键起 MySQL、Redis、Kafka
-6. （可选）OpenSSL：生成 HTTPS 证书与开发密钥
+6. （可选）OpenSSL：生成本地随机密钥与开发证书
 
-创建库（不用 Docker 时手工执行）：
+**仓库内没有任何可用默认凭证**：数据库口令、JWT 密钥、服务间凭证、库内 AES 密钥、Redis 口令、keystore 口令、种子账号口令都不再内置。密钥类配置在 `application.yml` 中无可用默认值（空默认），缺失/为空时服务启动失败（fail-fast），不会带弱配置运行。
 
-```bash
-mysql -uroot -proot -e "CREATE DATABASE IF NOT EXISTS admin_user DEFAULT CHARACTER SET utf8mb4; CREATE DATABASE IF NOT EXISTS admin_biz DEFAULT CHARACTER SET utf8mb4;"
-```
+> ⚠️ **已部署环境必须轮换全部旧默认凭证**：旧版本曾在配置、脚本、文档中公布过默认口令与密钥，凡是曾经用过这些默认值的环境（包括只在内网的），都应视为已泄露，须逐项轮换：数据库业务/root 口令、Redis 口令、JWT 密钥（轮换后旧 token 全部失效）、服务间凭证、keystore 口令与证书、所有种子/演示账号口令；库内 AES 密钥轮换前须先做已加密字段的数据迁移，不能直接替换。轮换后确认旧值在任何环境都无法再登录/连接。
 
-复制环境变量：
+### 必填环境变量清单
+
+| 变量 | 用途 | 说明 |
+|------|------|------|
+| `DB_USERNAME` / `DB_PASSWORD` | 两服务共用的数据库业务账号 | 非 root；compose 会用它创建 MySQL 业务用户并授权两个库 |
+| `MYSQL_ROOT_PASSWORD` | MySQL root 口令 | 仅 compose 初始化与运维，应用不使用 |
+| `REDIS_PASSWORD` | Redis 口令 | compose 以 `requirepass` 启用；两服务 `spring.redis.password` 同步注入 |
+| `JWT_SECRET` | JWT 签名密钥 | 建议 32 字节以上随机值 |
+| `SERVICE_TOKEN` | 服务间凭证 | admin-service 调 user-service `/internal/**` 携带，两服务必须一致 |
+| `DB_AES_KEY_BASE64` | 库内敏感字段 AES-128 密钥 | Base64 编码的 16 字节，两服务必须一致 |
+| `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD` | 首启引导管理员 | 仅在尚无管理员时创建，首次登录后强制改密；创建后应从环境移除 `BOOTSTRAP_ADMIN_PASSWORD` |
+| `USER_DB_URL` / `ADMIN_DB_URL` | 数据库连接 URL | 生产必填且须含 `useSSL=true`（见生产一节）；本地可省略走本机默认 URL |
+| `SSL_KEYSTORE` / `SSL_KEYSTORE_PASSWORD`（`SSL_KEY_ALIAS` 可选） | TLS 证书 | `prod` profile 强制开启 TLS 时必填 |
+| `RSA_PRIVATE_KEY` / `RSA_PUBLIC_KEY` | 应用层出入参加密密钥对 | 开启加密时必填，`prod` profile 强制开启加密；PEM 换行写成 `\n` |
+| `CORS_ALLOWED_ORIGINS` | CORS 白名单 | 逗号分隔的完整 Origin，禁止 `*`；本地默认仅两个 5173 开发源，生产必须显式设置为真实前端域名，未设置则不开放跨域 |
+
+可选变量见 `.env.example`（只含占位符说明，不含可用密钥）：`CRYPTO_ENABLED`、`SSL_ENABLED`、`KAFKA_ENABLED`、`KAFKA_BOOTSTRAP`、端口、`USER_SERVICE_BASE_URL`、`SPRING_PROFILES_ACTIVE` 等。
+
+### 本地开发启动方式
 
 ```bash
 cd /path/to/admin-scaffold
-cp .env.example .env
-# 按需要修改 JWT_SECRET、SERVICE_TOKEN、DB_AES_KEY_BASE64
-set -a; source .env; set +a
+./scripts/gen-dev-keys.sh          # 随机生成全部本地密钥写入 .env.local（权限 600，已 gitignore）
+docker compose --env-file .env.local up -d
+mvn -DskipTests package
+./scripts/start-local.sh           # 读取 .env.local，缺必填变量直接报错；默认 dev profile
+cd web && npm install && npm run dev
 ```
 
-生成开发密钥（可选）：
+`gen-dev-keys.sh` 已存在 `.env.local` 时拒绝覆盖（`--force` 才会重新生成，等于轮换全部本地密钥，已有数据库口令与加密数据随之失效）。`start-local.sh` 不内置任何默认密钥。
+
+不用 Docker 时，本机自备 MySQL/MariaDB 与 Redis，并手工建库与业务账号（口令取 `.env.local` 中的值）：
 
 ```bash
-./scripts/gen-dev-keys.sh
+set -a; source .env.local; set +a
+mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "CREATE DATABASE IF NOT EXISTS admin_user DEFAULT CHARACTER SET utf8mb4; CREATE DATABASE IF NOT EXISTS admin_biz DEFAULT CHARACTER SET utf8mb4; CREATE USER IF NOT EXISTS '$DB_USERNAME'@'127.0.0.1' IDENTIFIED BY '$DB_PASSWORD'; GRANT ALL PRIVILEGES ON admin_user.* TO '$DB_USERNAME'@'127.0.0.1'; GRANT ALL PRIVILEGES ON admin_biz.* TO '$DB_USERNAME'@'127.0.0.1';"
+# Redis 须以 requirepass 启动，口令与 REDIS_PASSWORD 一致
 ```
 
 ## 二、用 Docker Compose 起依赖（有 Docker 时）
 
 ```bash
-docker compose up -d
-docker compose ps
+docker compose --env-file .env.local up -d
+docker compose --env-file .env.local ps
 ```
 
-会启动：
+会启动（**全部仅绑定 `127.0.0.1`**，不对局域网/公网暴露；口令全部走环境变量，缺失时 compose 直接报错）：
 
-- MySQL `127.0.0.1:3306`（root/root，自动建 `admin_user`、`admin_biz`）
-- Redis `127.0.0.1:6379`
-- Kafka KRaft `127.0.0.1:9092`
-
-没有 Docker 时，本机自己装 MySQL/MariaDB 和 Redis 即可。Kafka 默认关闭（`KAFKA_ENABLED=false`），不影响启动。
-
-## 三、HTTPS 证书（可选）
-
-默认 `SSL_ENABLED=false`，HTTP 即可联调。要开 HTTPS：
+- MySQL `127.0.0.1:3306`：root 口令 `MYSQL_ROOT_PASSWORD`，业务账号 `DB_USERNAME`/`DB_PASSWORD`（非 root），自动建 `admin_user`、`admin_biz` 并授权业务账号
+- Redis `127.0.0.1:6379`：启用 `requirepass`，口令 `REDIS_PASSWORD`
+- Kafka KRaft `127.0.0.1:9092`：已关闭自动建主题（`auto.create.topics.enable=false`），主题须预先显式创建，例如演示主题：
 
 ```bash
-./scripts/gen-certs.sh
-export SSL_ENABLED=true
-export SSL_KEYSTORE=classpath:keystore.p12
-export SSL_KEYSTORE_PASSWORD=changeit
-export SSL_KEY_ALIAS=scaffold
+docker compose --env-file .env.local exec kafka kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --create --topic scaffold-demo --partitions 1 --replication-factor 1
+```
+
+Kafka 默认关闭（`KAFKA_ENABLED=false`），不影响启动。**如实说明**：本 compose 的 Kafka 仍是明文 `PLAINTEXT`、无 SASL 认证与 TLS，仅靠绑定 `127.0.0.1` 与关闭自动建主题收敛本地风险；生产环境必须另行配置 SASL/TLS（或使用托管 Kafka）并做网络隔离，不能把本 compose 直接搬上生产。MySQL/Redis 同理，本 compose 是本地开发编排，不是生产部署方案。
+
+已有数据卷的环境注意：MySQL 初始化脚本（建库、业务账号授权）只在数据目录首次初始化时执行；旧卷升级时须手工补建业务账号与授权，并按上文轮换旧默认口令。
+
+## 三、HTTPS 证书（本地开发可选，生产强制）
+
+本地默认 `SSL_ENABLED=false`，HTTP 即可联调。要开本地 HTTPS：
+
+```bash
+./scripts/gen-certs.sh   # 自签名证书写入 certs/（已 gitignore），keystore 口令随机生成并写入 .env.local
+./scripts/start-local.sh # 读取 .env.local 中的 SSL_ENABLED/SSL_KEYSTORE/SSL_KEYSTORE_PASSWORD/SSL_KEY_ALIAS
 ```
 
 信任自签名证书：
@@ -93,13 +118,14 @@ sudo cp certs/scaffold.crt /usr/local/share/ca-certificates/scaffold.crt
 sudo update-ca-certificates
 ```
 
+生产环境 `prod` profile 强制 `server.ssl.enabled=true`，须提供正式 CA 签发的 PKCS12 证书：`SSL_KEYSTORE`（如 `file:/etc/scaffold/keystore.p12`）、`SSL_KEYSTORE_PASSWORD`、`SSL_KEY_ALIAS`，未设置时启动失败。传输机密性靠 TLS；应用层出入参加密只是纵深防御，不能替代 TLS。
 
 ## 四、编译与测试
 
 ```bash
 export JAVA_HOME=/path/to/jdk8
 export PATH="$JAVA_HOME/bin:$PATH"
-export DB_AES_KEY_BASE64='你的Base64AES密钥'   # TypeHandler / 单测不强制，启动写敏感字段时需要
+set -a; source .env.local; set +a   # 提供 DB_AES_KEY_BASE64 等必填变量
 
 mvn test
 mvn -DskipTests package
@@ -115,16 +141,10 @@ javap -verbose common/target/classes/com/enterprise/scaffold/common/api/ApiRespo
 ## 五、启动两个后端
 
 ```bash
-set -a; source .env; set +a
-export DB_AES_KEY_BASE64
-export SERVICE_TOKEN
-export JWT_SECRET
-
-# 终端 1
-java -jar user-service/target/user-service-1.0.0.jar
-
-# 终端 2
-java -jar admin-service/target/admin-service-1.0.0.jar
+./scripts/start-local.sh
+# 或手工：set -a; source .env.local; set +a
+# 终端 1：java -jar user-service/target/user-service-1.0.0.jar
+# 终端 2：java -jar admin-service/target/admin-service-1.0.0.jar
 ```
 
 健康检查：
@@ -134,34 +154,34 @@ curl -s http://127.0.0.1:8081/actuator/health
 curl -s http://127.0.0.1:8082/actuator/health
 ```
 
-Swagger：
+Swagger **默认关闭**，仅 `dev` profile 开启（本地 `start-local.sh` 默认 `dev`）：
 
 - http://127.0.0.1:8081/swagger-ui.html
 - http://127.0.0.1:8082/swagger-ui.html
 
-Flyway 会在首次启动时自动建表并写入种子数据。
+`prod` profile 下 Swagger 与 api-docs 强制关闭。
 
-## 六、初始账号
+Flyway 会在首次启动时自动建表。**不再预置已知口令的种子账号**（见下一节引导管理员）。
 
-| 用户名 | 密码 | 说明 |
-|--------|------|------|
-| admin | Admin@123 | 超级管理员，全部权限 |
-| zhangsan | User@123 | 普通用户，仅 `user:view`，用于水平越权演示 |
+## 六、首启引导管理员
 
-## 七、接口联调（出入参加密默认关闭）
+首次启动前设置 `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD`（本地由 `gen-dev-keys.sh` 随机生成在 `.env.local`）。系统仅在尚无管理员时用它们创建超级管理员，**首次登录后强制改密**；创建成功后应从部署环境移除 `BOOTSTRAP_ADMIN_PASSWORD`。普通演示/测试账号（如后文的 zhangsan、lisi）须由管理员登录后自行创建并设置口令，文档不再公布任何账号口令。
 
-默认 `CRYPTO_ENABLED=false`，方便 curl。需要加密时设为 `true`，并配置 RSA PEM。
+## 七、接口联调（本地出入参加密默认关闭）
+
+本地默认 `CRYPTO_ENABLED=false`，方便 curl；`prod` profile 强制开启（见第八节）。下例口令取自环境变量，不要把真实口令写进脚本或文档。
 
 ### 1. 登录
 
 ```bash
+set -a; source .env.local; set +a
 curl -s -X POST http://127.0.0.1:8081/api/auth/login \
   -H 'Content-Type: application/json' \
   -H 'X-Trace-Id: demo-trace-001' \
-  -d '{"username":"admin","password":"Admin@123"}'
+  -d "{\"username\":\"$BOOTSTRAP_ADMIN_USERNAME\",\"password\":\"$BOOTSTRAP_ADMIN_PASSWORD\"}"
 ```
 
-记下返回的 `data.token` 和 `traceId`。
+记下返回的 `data.token` 和 `traceId`。首次登录后按提示强制改密，后续联调改用新口令。
 
 ### 2. 用户分页
 
@@ -172,22 +192,21 @@ curl -s "http://127.0.0.1:8081/api/users?pageNo=1&pageSize=10" \
   -H 'X-Trace-Id: demo-trace-001'
 ```
 
-### 3. 垂直越权（用 zhangsan 调用户列表）
+### 3. 垂直越权（用普通账号调用户列表）
 
-先登录 zhangsan，再用其 token 调 `/api/users`，应返回 `code=40300`。
+先以管理员创建一个仅 `user:view` 的普通账号（下文称 zhangsan，口令自行设置），登录后用其 token 调 `/api/users`，应返回 `code=40300`。
 
 ### 4. 水平越权
 
-用 zhangsan 的 token 访问 admin 的用户详情：
+用 zhangsan 的 token 访问管理员的用户详情（id 以实际为准）：
 
 ```bash
-# 假设 admin 的 id=1，zhangsan 的 id=2
 curl -s http://127.0.0.1:8081/api/users/1 \
   -H "Authorization: Bearer $ZHANGSAN_TOKEN"
 # 期望 code=40301
 ```
 
-访问自己的 `/api/users/2` 应成功。
+访问自己的用户详情应成功。
 
 ### 5. 登录锁定
 
@@ -223,10 +242,7 @@ curl -L -o employees.xlsx \
 curl -s -X PUT http://127.0.0.1:8082/api/employees/1/remark \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"remark":"'"$(python3 - <<'PY'
-print('测'*300)
-PY
-)"'"}'
+  -d '{"remark":"测测测（超长文本示例，实际联调请填足够长的字符串）"}'
 
 curl -s http://127.0.0.1:8082/api/employees/1 \
   -H "Authorization: Bearer $TOKEN"
@@ -236,15 +252,16 @@ curl -s http://127.0.0.1:8082/api/employees/1 \
 
 ## 八、出入参加密与防重放
 
-1. `CRYPTO_ENABLED=true`
-2. 配置 `RSA_PRIVATE_KEY` / `RSA_PUBLIC_KEY`（PEM，换行可用 `\n`）
-3. 前端设 `VITE_CRYPTO_ENABLED=true`
+传输机密性靠 TLS，应用层出入参加密只是纵深防御（防的是 TLS 终结之后的链路与日志侧泄露），不能替代 TLS。开启方式：
+
+1. 服务端 `CRYPTO_ENABLED=true`（`prod` profile 强制开启），并配置 `RSA_PRIVATE_KEY` / `RSA_PUBLIC_KEY`（PEM，换行可用 `\n`）
+2. 前端构建时设 `VITE_CRYPTO_ENABLED=true`，与服务端保持一致
+3. 开启后**全链路**走加密：登录、查询、导出、审批、登出都不跳过；关闭时前端不加密、也不发送任何跳过加密的标记。不要用跳过头绕过加密排查问题，应在本地关闭加密联调
 4. 请求头：
    - `X-AES-Key`：RSA-OAEP(SHA-256) 加密后的 AES 密钥（Base64）
    - `X-Timestamp`：秒级时间戳
    - `X-Nonce`：一次性随机串（Redis 去重）
-5. 请求/响应 JSON body：`{"payload":"<AES-GCM Base64>"}`  
-内部调用或排查可加 `X-Skip-Crypto: true`（仅建议开发环境）。
+5. 请求/响应 JSON body：`{"payload":"<AES-GCM Base64>"}`
 
 ## 九、前端
 
@@ -255,11 +272,30 @@ npm run build
 npm run dev
 ```
 
-打开 http://127.0.0.1:5173  
+打开 http://127.0.0.1:5173 。登录页不预填任何账号口令，用引导管理员（改密后用新口令）或管理员创建的账号登录。服务端开启加密时，前端须以 `VITE_CRYPTO_ENABLED=true` 构建/启动，两边不一致会导致接口解密失败。
 
-页面：登录、用户管理、角色权限、员工异步导出、后台经办 `/handling`、后台经办详情 `/handling/:flowId`（见第十四节第 8 小节）、移动端待办 `/m/todos`、移动端审批 `/m/approvals/:flowId`（见第十四节第 7 小节）。  
-菜单/按钮按权限码显示；路由无权限会回到登录页。  
+页面：登录、用户管理、角色权限、员工异步导出、后台经办 `/handling`、后台经办详情 `/handling/:flowId`（见第十四节第 8 小节）、移动端待办 `/m/todos`、移动端审批 `/m/approvals/:flowId`（见第十四节第 7 小节）。
+菜单/按钮按权限码显示；路由无权限会回到登录页。
 开发代理：`/user-api` → 8081，`/admin-api` → 8082。
+
+## 九点五、生产部署要点（prod profile）
+
+```bash
+export SPRING_PROFILES_ACTIVE=prod
+# 并通过部署平台密钥管理注入第一节清单中的全部必填变量
+java -jar user-service/target/user-service-1.0.0.jar
+java -jar admin-service/target/admin-service-1.0.0.jar
+```
+
+- **TLS 强制**：`prod` 段写死 `server.ssl.enabled=true`，`SSL_KEYSTORE`/`SSL_KEYSTORE_PASSWORD` 无默认，未配置启动失败。用正式 CA 证书，不要用 `gen-certs.sh` 的自签名证书。
+- **数据库 SSL**：`USER_DB_URL`/`ADMIN_DB_URL` 生产必填（无默认），URL 须含 `useSSL=true`，建议 `sslMode=VERIFY_IDENTITY` 并按 MySQL 驱动要求配置 trustStore（`trustCertificateKeyStoreUrl` 等）；不要沿用本地默认 URL 的 `useSSL=false&allowPublicKeyRetrieval=true`。
+- **Swagger 关闭**：`prod` 段写死关闭 api-docs 与 swagger-ui；仅 `dev` profile 开启。
+- **CORS 白名单**：`CORS_ALLOWED_ORIGINS` 设为真实前端域名（完整 Origin，逗号分隔）；未设置则不开放任何跨域来源。同源部署（反向代理统一域名）可不设置。禁止 `*`，代码侧也会忽略通配符条目。
+- **应用层加密强制开启**：`prod` 段写死 `scaffold.crypto.enabled=true`，RSA 密钥对无默认、未配置启动失败；前端须以 `VITE_CRYPTO_ENABLED=true` 构建。再次强调：这只是纵深防御，传输机密性靠 TLS。
+- **其余密钥无默认**：`DB_USERNAME`/`DB_PASSWORD`/`REDIS_PASSWORD`/`JWT_SECRET`/`SERVICE_TOKEN`/`DB_AES_KEY_BASE64` 在 `prod` 段均无默认占位符，未注入即启动失败。
+- **Kafka**：本仓库 compose 仅本地绑定 + 关闭自动建主题，无 SASL/TLS；生产须另行配置 SASL/TLS 与网络隔离后再启用 `KAFKA_ENABLED=true`，并预先显式创建主题。
+- **引导管理员**：首启注入 `BOOTSTRAP_ADMIN_USERNAME`/`BOOTSTRAP_ADMIN_PASSWORD` 创建管理员、登录后强制改密，随后从环境移除初始口令。
+- **旧环境轮换**：曾用过旧默认凭证的环境，升级前先按第一节警告逐项轮换。
 
 ## 十、能力对照（便于找代码）
 
@@ -296,14 +332,15 @@ admin-scaffold/
   deploy/mysql-init/
   scripts/gen-certs.sh
   scripts/gen-dev-keys.sh
-  certs/                 # 本地生成，勿提交私钥
+  certs/                 # 本地生成，已 gitignore，勿提交私钥
+  .env.local             # gen-dev-keys.sh 生成的本地密钥，已 gitignore
   .env.example
   README.md
 ```
 
 ## 十二、说明
 
-- Kafka、HTTPS、出入参加密均可按环境变量开关。
+- 本地 Kafka、HTTPS、出入参加密可按环境变量开关；`prod` profile 强制 TLS 与出入参加密、关闭 Swagger（见九点五节）。
 - 导出任务状态在内存中；重启 admin-service 后进行中的任务会丢失。
 
 ## 十三、异步导出的三个公共方法（按场景分开）
@@ -461,7 +498,7 @@ mapper.selectDepartmentGroupPage(page, query);
 | 应用层薄封装 | `admin-service/.../application/ApprovalApplicationService` |
 | 单测 | `common/src/test/.../approval/ApprovalFlowServiceImplTest` |
 
-权限码：`approval:submit`、`approval:operate`、`approval:todo`。超级管理员或 ADMIN 角色（V2 迁移后）可用。默认 `USER` 角色没有这些权限；要用 zhangsan 等普通账号做处理人，请在角色权限里勾选，或给该用户加 ADMIN。提交下一手需要第三个用户 id（库里默认只有 admin/zhangsan，可再建一个测试用户）。
+权限码：`approval:submit`、`approval:operate`、`approval:todo`。超级管理员或 ADMIN 角色（V2 迁移后）可用。默认 `USER` 角色没有这些权限；要用 zhangsan 等普通账号（管理员预先创建）做处理人，请在角色权限里勾选，或给该用户加 ADMIN。提交下一手需要第三个用户 id（库里只有引导管理员时，可再建测试用户）。
 
 ### 4. 接口清单（admin-service，统一返回 `{ code, message, data, traceId }`）
 
@@ -488,7 +525,7 @@ mapper.selectDepartmentGroupPage(page, query);
 # 1) 登录发起人
 TOKEN_APPLICANT=$(curl -s -X POST http://127.0.0.1:8081/api/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"Admin@123"}' | jq -r '.data.token')
+  -d "{\"username\":\"$BOOTSTRAP_ADMIN_USERNAME\",\"password\":\"$BOOTSTRAP_ADMIN_PASSWORD\"}" | jq -r '.data.token')
 
 # 2) 提交：指定第一手处理人 firstHandlerId（换成真实用户 id）
 curl -s -X POST http://127.0.0.1:8082/api/approvals/submit \
@@ -500,7 +537,7 @@ curl -s -X POST http://127.0.0.1:8082/api/approvals/submit \
 # 3) 处理人登录后查待办
 TOKEN_A=$(curl -s -X POST http://127.0.0.1:8081/api/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"username":"zhangsan","password":"User@123"}' | jq -r '.data.token')
+  -d "{\"username\":\"zhangsan\",\"password\":\"$ZHANGSAN_PASSWORD\"}" | jq -r '.data.token')
 curl -s "http://127.0.0.1:8082/api/approvals/todos/mine?status=PENDING&pageNo=1&pageSize=10" \
   -H "Authorization: Bearer $TOKEN_A"
 
@@ -633,7 +670,7 @@ mvn -pl common -Dtest=ApprovalFlowServiceImplTest test
 方式一：SQL（把权限补给 `USER` 角色，已经有的不会重复插）
 
 ```bash
-mysql -uroot -proot -e "
+mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "
 INSERT INTO admin_user.sys_role_permission(role_id, permission_id)
 SELECT r.id, p.id FROM admin_user.sys_role r CROSS JOIN admin_user.sys_permission p
 WHERE r.role_code = 'USER' AND p.perm_code IN ('approval:todo','approval:operate','approval:submit')
@@ -644,7 +681,7 @@ WHERE r.role_code = 'USER' AND p.perm_code IN ('approval:todo','approval:operate
 
 ```bash
 TOKEN=$(curl -s -X POST http://127.0.0.1:8081/api/auth/login -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"Admin@123"}' | jq -r '.data.token')
+  -d "{\"username\":\"$BOOTSTRAP_ADMIN_USERNAME\",\"password\":\"$BOOTSTRAP_ADMIN_PASSWORD\"}" | jq -r '.data.token')
 curl -s http://127.0.0.1:8081/api/roles -H "Authorization: Bearer $TOKEN"              # 看角色 id，USER 一般是 2
 curl -s http://127.0.0.1:8081/api/roles/permissions -H "Authorization: Bearer $TOKEN"  # 看权限 id，approval:submit=12、approval:operate=13、approval:todo=14
 curl -s -X PUT http://127.0.0.1:8081/api/roles/2/permissions -H "Authorization: Bearer $TOKEN" \
@@ -667,7 +704,7 @@ curl -s -X PUT http://127.0.0.1:8081/api/roles/2/permissions -H "Authorization: 
 
    ```bash
    TOKEN_ZS=$(curl -s -X POST http://127.0.0.1:8081/api/auth/login -H 'Content-Type: application/json' \
-     -d '{"username":"zhangsan","password":"User@123"}' | jq -r '.data.token')
+     -d "{\"username\":\"zhangsan\",\"password\":\"$ZHANGSAN_PASSWORD\"}" | jq -r '.data.token')
    curl -s -X POST http://127.0.0.1:8082/api/approvals/submit -H "Authorization: Bearer $TOKEN_ZS" \
      -H 'Content-Type: application/json' \
      -d '{"bizType":"EXPENSE","bizId":"E-MOBILE-001","title":"报销申请：移动端演示","firstHandlerId":1,"opinion":"请审批"}'
@@ -675,7 +712,7 @@ curl -s -X PUT http://127.0.0.1:8081/api/roles/2/permissions -H "Authorization: 
 
    返回 `data.status=APPROVING`、`data.currentHandlerId=1`，记住 `data.id`（流程编号）。如果返回「该业务单据已有审批中的流程」，把 `bizId` 换一个再提。
 
-3. 浏览器打开 http://127.0.0.1:5173/m/todos ，用 **admin / Admin@123** 登录。登录后自动回到待办列表。「待处理」里能看到「报销申请：移动端演示」。也可以先登录后台，点左侧菜单「移动端待办」。
+3. 浏览器打开 http://127.0.0.1:5173/m/todos ，用引导管理员账号登录（口令见部署环境，首次登录后已改密）。登录后自动回到待办列表。「待处理」里能看到「报销申请：移动端演示」。也可以先登录后台，点左侧菜单「移动端待办」。
    用手机看：默认 `npm run dev` 只监听 127.0.0.1，手机访问不到。先停掉前端，改用 `npm run dev -- --host 0.0.0.0` 启动，再用电脑的局域网 IP 打开 `http://<电脑局域网IP>:5173/m/todos`（前提是手机和运行前端、后端的机器网络互通）。在电脑上也可以用 Chrome 开发者工具（F12）切到手机模式查看。
 
 4. 点这张卡片，进入审批页。确认显示标题、业务单据 `EXPENSE / E-MOBILE-001`、发起人「用户 2」、当前处理人「用户 1（我）」、状态「审批中」，底部有四个按钮。
@@ -684,11 +721,11 @@ curl -s -X PUT http://127.0.0.1:8081/api/roles/2/permissions -H "Authorization: 
    - **审批**：弹框可填意见 → 确定。流程变为「已通过」，按钮消失。
    - **退回**：弹框可填意见 → 确定。流程变为「已退回」，退给发起人 zhangsan，zhangsan 的待办里多一条待处理。
    - **拒绝**：弹框可填意见 → 确定。流程变为「已拒绝」，按钮消失。
-   - **提交下一手**：填下一个人的用户 ID（例如 lisi 是 3）和意见 → 确定。流程仍「审批中」，当前处理人变成用户 3，admin 的按钮消失；用 lisi / User@123 登录 http://127.0.0.1:5173/m/todos 能看到这条待办并继续处理。填自己的 id 会被提示「下一手处理人不能是自己」。
+   - **提交下一手**：填下一个人的用户 ID（例如 lisi 是 3）和意见 → 确定。流程仍「审批中」，当前处理人变成用户 3，admin 的按钮消失；用 lisi（管理员预先创建的账号）登录 http://127.0.0.1:5173/m/todos 能看到这条待办并继续处理。填自己的 id 会被提示「下一手处理人不能是自己」。
 
 6. 回到待办列表，切到「已处理」能看到刚处理完的那条。
 
-账号：admin / Admin@123（用户 1）、zhangsan / User@123（用户 2）、lisi / User@123（用户 3）。
+账号：引导管理员（用户 1）、zhangsan（用户 2）、lisi（用户 3）；后两者须由管理员预先创建，口令自行设置，示例中以环境变量 $ZHANGSAN_PASSWORD 等引用。
 
 #### 7.3 前端代码位置
 
@@ -734,7 +771,7 @@ curl -s -X PUT http://127.0.0.1:8081/api/roles/2/permissions -H "Authorization: 
 
    ```bash
    TOKEN_ZS=$(curl -s -X POST http://127.0.0.1:8081/api/auth/login -H 'Content-Type: application/json' \
-     -d '{"username":"zhangsan","password":"User@123"}' | jq -r '.data.token')
+     -d "{\"username\":\"zhangsan\",\"password\":\"$ZHANGSAN_PASSWORD\"}" | jq -r '.data.token')
    curl -s -X POST http://127.0.0.1:8082/api/approvals/submit -H "Authorization: Bearer $TOKEN_ZS" \
      -H 'Content-Type: application/json' \
      -d '{"bizType":"EXPENSE","bizId":"E-HANDLING-001","title":"报销申请：后台经办演示","firstHandlerId":1,"opinion":"请审批"}'
@@ -742,7 +779,7 @@ curl -s -X PUT http://127.0.0.1:8081/api/roles/2/permissions -H "Authorization: 
 
    记住返回的 `data.id`（流程编号）。如果返回「该业务单据已有审批中的流程」，把 `bizId` 换一个再提。
 
-3. 浏览器打开 http://127.0.0.1:5173/login ，用 **admin / Admin@123** 登录，点左侧菜单「经办」，或者直接打开 http://127.0.0.1:5173/handling 。「待处理」里能看到「报销申请：后台经办演示」。
+3. 浏览器打开 http://127.0.0.1:5173/login ，用引导管理员账号登录（口令见部署环境，首次登录后已改密），点左侧菜单「经办」，或者直接打开 http://127.0.0.1:5173/handling 。「待处理」里能看到「报销申请：后台经办演示」。
 
 4. 点这一行，进入经办详情 `/handling/{flowId}`。确认：
    - 上面「经办信息」显示标题、业务单据 `EXPENSE / E-HANDLING-001`、发起人「用户 2」、当前处理人「用户 1（我）」、状态「审批中」。

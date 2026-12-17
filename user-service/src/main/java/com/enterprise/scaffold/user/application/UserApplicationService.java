@@ -14,6 +14,7 @@ import com.enterprise.scaffold.user.domain.user.UserRepository;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -64,7 +65,19 @@ public class UserApplicationService {
         return toView(user);
     }
 
+    @Transactional
     public UserView create(String username, String password, String nickname, String mobile, String email, List<Long> roleIds) {
+        LoginUser operator = UserContext.require();
+        if (username == null || username.trim().isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "用户名不能为空");
+        }
+        if (nickname == null || nickname.trim().isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "昵称不能为空");
+        }
+        PasswordPolicy.validate(username, password);
+        // 先校验角色再落库，避免校验失败留下无角色的孤儿用户；
+        // 非 superAdmin 只能分配自身拥有的角色子集，roleIds 缺失(null)报错、空数组表示不分配角色。
+        java.util.Set<Long> validatedRoleIds = PrivilegeGuard.validateAssignableRoles(operator, roleIds, roleRepository);
         if (userRepository.findByUsername(username).isPresent()) {
             throw new BizException(ErrorCode.CONFLICT, "用户名已存在");
         }
@@ -79,7 +92,7 @@ public class UserApplicationService {
         user.setCreatedTime(LocalDateTime.now());
         user.setUpdatedTime(LocalDateTime.now());
         userRepository.save(user);
-        roleRepository.replaceUserRoles(user.getId(), roleIds);
+        roleRepository.replaceUserRoles(user.getId(), new ArrayList<Long>(validatedRoleIds));
         audit("USER_CREATE", "创建用户 " + username);
         return toView(user);
     }
@@ -100,11 +113,23 @@ public class UserApplicationService {
         return toView(user);
     }
 
+    @Transactional
     public void assignRoles(Long userId, List<Long> roleIds) {
-        if (!userRepository.findById(userId).isPresent()) {
-            throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
+        LoginUser operator = UserContext.require();
+        if (userId == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "userId 不能为空");
         }
-        roleRepository.replaceUserRoles(userId, roleIds);
+        if (!operator.isSuperAdmin() && operator.getUserId() != null && operator.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "不能修改自己的角色");
+        }
+        SysUser target = userRepository.findById(userId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));
+        if (!operator.isSuperAdmin() && target.isSuperAdmin()) {
+            throw new BizException(ErrorCode.FORBIDDEN, "不能修改超级管理员的角色");
+        }
+        // 非 superAdmin 只能分配自身拥有的角色子集；roleIds 缺失(null)报错、空数组表示清空角色。
+        java.util.Set<Long> validatedRoleIds = PrivilegeGuard.validateAssignableRoles(operator, roleIds, roleRepository);
+        roleRepository.replaceUserRoles(userId, new ArrayList<Long>(validatedRoleIds));
         redisTemplate.delete(cacheKey(userId));
         audit("ROLE_ASSIGN", "给用户 " + userId + " 分配角色");
     }
@@ -118,6 +143,7 @@ public class UserApplicationService {
         view.setEmail(user.getEmail());
         view.setStatus(user.getStatus());
         view.setSuperAdmin(user.isSuperAdmin());
+        view.setMustChangePassword(user.isMustChangePassword());
         view.setRoles(new ArrayList<String>(roleRepository.findRoleCodesByUserId(user.getId())));
         return view;
     }
@@ -148,6 +174,7 @@ public class UserApplicationService {
         private String email;
         private Integer status;
         private boolean superAdmin;
+        private boolean mustChangePassword;
         private List<String> roles;
         public Long getId() { return id; }
         public void setId(Long id) { this.id = id; }
@@ -163,6 +190,8 @@ public class UserApplicationService {
         public void setStatus(Integer status) { this.status = status; }
         public boolean isSuperAdmin() { return superAdmin; }
         public void setSuperAdmin(boolean superAdmin) { this.superAdmin = superAdmin; }
+        public boolean isMustChangePassword() { return mustChangePassword; }
+        public void setMustChangePassword(boolean mustChangePassword) { this.mustChangePassword = mustChangePassword; }
         public List<String> getRoles() { return roles; }
         public void setRoles(List<String> roles) { this.roles = roles; }
     }

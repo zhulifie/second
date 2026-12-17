@@ -41,6 +41,7 @@ const router = createRouter({
 router.beforeEach((to) => {
   if (to.path === '/login') return true
   const token = localStorage.getItem('token')
+  if (token && localStorage.getItem('mustChangePassword') === 'true') return '/login'
   if (!token) return { path: '/login', query: { redirect: to.fullPath } }
   const perms = JSON.parse(localStorage.getItem('permissions') || '[]')
   const superAdmin = localStorage.getItem('superAdmin') === 'true'

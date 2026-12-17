@@ -52,7 +52,7 @@ public final class StreamingExcelExporter {
             return;
         }
         if (query != null && handler.queryType() != null && !handler.queryType().isInstance(query)) {
-            task.fail("查询参数类型不匹配，期望 " + handler.queryType().getName());
+            task.fail("查询参数类型不匹配");
             return;
         }
 
@@ -66,7 +66,9 @@ public final class StreamingExcelExporter {
             writer = writerFactory.open(file, handler.rowType(), handler.sheetName());
             long processed = 0L;
             if (total == 0L) {
+                // 空结果正常成功，只写表头。
                 writer.write(Collections.emptyList());
+                written = true;
             } else {
                 int pageNo = 1;
                 long maxPages = total / (long) pageSize + 2L;
@@ -89,14 +91,18 @@ public final class StreamingExcelExporter {
                 }
                 if (processed == 0L) {
                     writer.write(Collections.emptyList());
-                } else if (processed < total) {
-                    log.warn("分页结果少于总数, taskId={}, processed={}, total={}", taskId, processed, total);
+                }
+                if (processed != total) {
+                    // 少数据（或多数据）不能当成功：标记失败，下面会删掉半成品文件。
+                    log.error("导出数据不完整, taskId={}, processed={}, total={}", taskId, processed, total);
+                    task.fail(ExportTask.INCOMPLETE_FAILURE_MESSAGE);
+                } else {
+                    written = true;
                 }
             }
-            written = true;
         } catch (Exception ex) {
             log.error("导出失败, taskId={}", taskId, ex);
-            task.fail(errorMessage(ex));
+            task.fail(ExportTask.GENERIC_FAILURE_MESSAGE);
         } finally {
             if (writer != null) {
                 try {
@@ -104,7 +110,7 @@ public final class StreamingExcelExporter {
                 } catch (Exception closeEx) {
                     written = false;
                     log.warn("关闭 Excel 失败, taskId={}", taskId, closeEx);
-                    task.fail(errorMessage(closeEx));
+                    task.fail(ExportTask.GENERIC_FAILURE_MESSAGE);
                 }
             }
         }
@@ -116,7 +122,7 @@ public final class StreamingExcelExporter {
                 log.info("导出完成, taskId={}, file={}", taskId, stored);
             } catch (Exception ex) {
                 log.error("保存导出文件失败, taskId={}", taskId, ex);
-                task.fail(errorMessage(ex));
+                task.fail(ExportTask.GENERIC_FAILURE_MESSAGE);
                 fileStorage.deleteQuietly(file);
             }
         } else if (file != null) {
@@ -144,11 +150,4 @@ public final class StreamingExcelExporter {
         return ((PagedExportHandler) handler).fetchPage(query, pageNo, pageSize);
     }
 
-    private static String errorMessage(Exception ex) {
-        String message = ex.getMessage();
-        if (message == null || message.trim().isEmpty()) {
-            return ex.getClass().getSimpleName();
-        }
-        return message;
-    }
 }

@@ -32,7 +32,7 @@ const perms = JSON.parse(localStorage.getItem('permissions') || '[]')
 const superAdmin = localStorage.getItem('superAdmin') === 'true'
 function can(code) { return superAdmin || perms.includes(code) }
 async function logout() {
-  try { await userHttp.post('/api/auth/logout', {}, { skipCrypto: true }) } catch (e) {}
+  try { await userHttp.post('/api/auth/logout', {}) } catch (e) {}
   localStorage.clear()
   router.push('/login')
 }

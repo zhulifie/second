@@ -21,7 +21,7 @@ public class MultiSheetStreamingExcelExporterTest {
     @Test
     public void writesEachSheetWithItsOwnCountAndPages() {
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
-        ExportTask task = ExportTask.queued("multi");
+        ExportTask task = ExportTask.queued("multi", 1L, false);
         repository.save(task);
         FakeSheet active = new FakeSheet("在职员工", 5, 0);
         FakeSheet departed = new FakeSheet("离职员工", 3, 100);
@@ -53,7 +53,7 @@ public class MultiSheetStreamingExcelExporterTest {
     @Test
     public void splitsOneSheetIntoNextSheetWhenRowLimitIsSmall() {
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
-        ExportTask task = ExportTask.queued("multi");
+        ExportTask task = ExportTask.queued("multi", 1L, false);
         repository.save(task);
         // 每页 4 条，单个 sheet 上限 3 条数据：一页会跨 sheet。
         FakeSheet active = new FakeSheet("在职员工", 7, 0);
@@ -74,6 +74,49 @@ public class MultiSheetStreamingExcelExporterTest {
                 "离职员工:[]"), workbook.writes);
         assertTrue(empty.pageNumbers.isEmpty(), "空 sheet 不应该分页查询");
         assertEquals(ExportTaskStatus.SUCCESS, task.snapshot().getStatus());
+    }
+
+    @Test
+    public void sheetWithFewerRowsThanItsTotalFailsAndDeletesPartialFile() {
+        InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
+        ExportTask task = ExportTask.queued("multi", 1L, false);
+        repository.save(task);
+        FakeSheet active = new FakeSheet("在职员工", 5, 0);
+        active.fetchable = 3;
+        FakeSheet departed = new FakeSheet("离职员工", 3, 100);
+        RecordingWorkbook workbook = new RecordingWorkbook();
+        NoopStorage storage = new NoopStorage();
+
+        MultiSheetStreamingExcelExporter exporter = new MultiSheetStreamingExcelExporter(
+                storage, new SingleWorkbookFactory(workbook), repository, 1_048_575);
+        exporter.execute(task.snapshot().getTaskId(), definition(active, departed), "q", 2);
+
+        assertEquals(ExportTaskStatus.FAILED, task.snapshot().getStatus());
+        assertEquals(ExportTask.INCOMPLETE_FAILURE_MESSAGE, task.snapshot().getErrorMessage());
+        assertEquals(1, storage.deleted);
+        assertEquals(0, storage.completed);
+        // 第一个 sheet 已不完整就整单失败，不再写后面的 sheet。
+        assertEquals(Collections.singletonList("0:在职员工"), workbook.startedSheets);
+        assertTrue(departed.pageNumbers.isEmpty());
+    }
+
+    @Test
+    public void allSheetsEmptyStillSucceeds() {
+        InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
+        ExportTask task = ExportTask.queued("multi", 1L, false);
+        repository.save(task);
+        FakeSheet active = new FakeSheet("在职员工", 0, 0);
+        FakeSheet departed = new FakeSheet("离职员工", 0, 0);
+        RecordingWorkbook workbook = new RecordingWorkbook();
+        NoopStorage storage = new NoopStorage();
+
+        MultiSheetStreamingExcelExporter exporter = new MultiSheetStreamingExcelExporter(
+                storage, new SingleWorkbookFactory(workbook), repository, 1_048_575);
+        exporter.execute(task.snapshot().getTaskId(), definition(active, departed), "q", 2);
+
+        assertEquals(ExportTaskStatus.SUCCESS, task.snapshot().getStatus());
+        assertEquals(1, storage.completed);
+        assertEquals(0, storage.deleted);
     }
 
     @Test
@@ -116,6 +159,8 @@ public class MultiSheetStreamingExcelExporterTest {
         private final int total;
         private final int idOffset;
         private final String prefix;
+        /** 分页实际能查到的条数，默认和 total 一致；改小模拟该 sheet 少数据。 */
+        private int fetchable;
         private int countCalls;
         private final List<Integer> pageNumbers = new ArrayList<Integer>();
 
@@ -123,6 +168,7 @@ public class MultiSheetStreamingExcelExporterTest {
             this.name = name;
             this.total = total;
             this.idOffset = idOffset;
+            this.fetchable = total;
             this.prefix = name.startsWith("在职") ? "A" : "D";
         }
 
@@ -147,7 +193,7 @@ public class MultiSheetStreamingExcelExporterTest {
             pageNumbers.add(pageNo);
             int from = (pageNo - 1) * pageSize;
             List<String> page = new ArrayList<String>();
-            for (int i = from; i < Math.min(total, from + pageSize); i++) {
+            for (int i = from; i < Math.min(fetchable, from + pageSize); i++) {
                 page.add(prefix + (idOffset + i));
             }
             return page;
@@ -199,6 +245,9 @@ public class MultiSheetStreamingExcelExporterTest {
     }
 
     private static final class NoopStorage implements FileStorage {
+        private int completed;
+        private int deleted;
+
         @Override
         public Path allocate(String fileName) {
             return Paths.get(fileName);
@@ -206,6 +255,7 @@ public class MultiSheetStreamingExcelExporterTest {
 
         @Override
         public String complete(Path writtenFile) {
+            completed++;
             return "/data/" + writtenFile.getFileName();
         }
 
@@ -216,6 +266,7 @@ public class MultiSheetStreamingExcelExporterTest {
 
         @Override
         public void deleteQuietly(Path file) {
+            deleted++;
         }
     }
 }

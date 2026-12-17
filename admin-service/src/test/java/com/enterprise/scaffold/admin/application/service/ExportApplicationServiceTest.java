@@ -12,6 +12,11 @@ import com.enterprise.scaffold.admin.domain.task.ExportTaskNotFoundException;
 import com.enterprise.scaffold.admin.domain.task.ExportTaskStatus;
 import com.enterprise.scaffold.admin.infrastructure.storage.LocalFileStorage;
 import com.enterprise.scaffold.admin.infrastructure.task.InMemoryExportTaskRepository;
+import com.enterprise.scaffold.common.api.BizException;
+import com.enterprise.scaffold.common.api.ErrorCode;
+import com.enterprise.scaffold.common.security.LoginUser;
+import com.enterprise.scaffold.common.security.UserContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.context.ApplicationEvent;
@@ -26,6 +31,7 @@ import java.util.List;
 import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -34,8 +40,21 @@ public class ExportApplicationServiceTest {
     @TempDir
     Path tempDir;
 
+    @AfterEach
+    public void clearUserContext() {
+        UserContext.clear();
+    }
+
+    private static void loginAs(long userId, boolean superAdmin) {
+        LoginUser user = new LoginUser();
+        user.setUserId(userId);
+        user.setSuperAdmin(superAdmin);
+        UserContext.set(user);
+    }
+
     @Test
     public void submitOnlyPublishesEventAndLeavesTaskQueued() {
+        loginAs(42L, false);
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
         RecordingPublisher publisher = new RecordingPublisher();
         ExportApplicationService service = service(repository, publisher, new LocalFileStorage(tempDir.toString()));
@@ -44,6 +63,8 @@ public class ExportApplicationServiceTest {
 
         assertEquals(ExportTaskStatus.QUEUED, task.snapshot().getStatus());
         assertEquals(0, task.snapshot().getProgressPercent());
+        assertEquals(Long.valueOf(42L), task.snapshot().getOwnerId());
+        assertFalse(task.snapshot().isOwnerSuperAdmin());
         assertEquals(1, publisher.events.size());
         ExportRequestedEvent event = publisher.events.get(0);
         assertEquals(task.snapshot().getTaskId(), event.getTaskId());
@@ -54,6 +75,7 @@ public class ExportApplicationServiceTest {
 
     @Test
     public void rejectedAsyncSubmissionMarksTaskFailed() {
+        loginAs(42L, false);
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
         ApplicationEventPublisher publisher = new ApplicationEventPublisher() {
             @Override
@@ -76,10 +98,11 @@ public class ExportApplicationServiceTest {
 
     @Test
     public void downloadRequiresSuccessAndKeepsFile(@TempDir Path dir) throws Exception {
+        loginAs(1L, false);
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
         LocalFileStorage storage = new LocalFileStorage(dir.toString());
         ExportApplicationService service = service(repository, new RecordingPublisher(), storage);
-        ExportTask task = ExportTask.queued(StubHandler.CODE);
+        ExportTask task = ExportTask.queued(StubHandler.CODE, 1L, false);
         repository.save(task);
         task.markRunning();
         Path file = storage.allocate("company-employee-test.xlsx");
@@ -94,14 +117,69 @@ public class ExportApplicationServiceTest {
 
     @Test
     public void downloadBeforeSuccessIsRejected() {
+        loginAs(1L, false);
         InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
         ExportApplicationService service = service(repository, new RecordingPublisher(), new LocalFileStorage(tempDir.toString()));
-        ExportTask task = ExportTask.queued(StubHandler.CODE);
+        ExportTask task = ExportTask.queued(StubHandler.CODE, 1L, false);
         repository.save(task);
 
         assertThrows(ExportNotReadyException.class,
                 () -> service.requireDownloadableFile(task.snapshot().getTaskId()));
         assertThrows(ExportTaskNotFoundException.class, () -> service.requireTask("missing"));
+    }
+
+    @Test
+    public void otherUsersTaskIsNotFoundForQueryAndDownload(@TempDir Path dir) throws Exception {
+        InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
+        LocalFileStorage storage = new LocalFileStorage(dir.toString());
+        ExportApplicationService service = service(repository, new RecordingPublisher(), storage);
+        ExportTask task = succeededTask(repository, storage, 1L);
+        String taskId = task.snapshot().getTaskId();
+
+        loginAs(2L, false);
+        assertThrows(ExportTaskNotFoundException.class, () -> service.requireTask(taskId));
+        assertThrows(ExportTaskNotFoundException.class, () -> service.requireDownloadableFile(taskId));
+    }
+
+    @Test
+    public void superAdminCanQueryAndDownloadOtherUsersTask(@TempDir Path dir) throws Exception {
+        InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
+        LocalFileStorage storage = new LocalFileStorage(dir.toString());
+        ExportApplicationService service = service(repository, new RecordingPublisher(), storage);
+        ExportTask task = succeededTask(repository, storage, 1L);
+        String taskId = task.snapshot().getTaskId();
+
+        loginAs(99L, true);
+        assertEquals(taskId, service.requireTask(taskId).snapshot().getTaskId());
+        assertTrue(Files.exists(service.requireDownloadableFile(taskId)));
+    }
+
+    @Test
+    public void unauthenticatedSubmitAndQueryAreRejected() {
+        InMemoryExportTaskRepository repository = new InMemoryExportTaskRepository();
+        ExportApplicationService service = service(repository, new RecordingPublisher(),
+                new LocalFileStorage(tempDir.toString()));
+        ExportTask task = ExportTask.queued(StubHandler.CODE, 1L, false);
+        repository.save(task);
+
+        UserContext.clear();
+        BizException submitEx = assertThrows(BizException.class,
+                () -> service.submit(StubHandler.CODE, EmployeeExportQuery.empty()));
+        assertEquals(ErrorCode.UNAUTHORIZED, submitEx.getErrorCode());
+        BizException queryEx = assertThrows(BizException.class,
+                () -> service.requireTask(task.snapshot().getTaskId()));
+        assertEquals(ErrorCode.UNAUTHORIZED, queryEx.getErrorCode());
+    }
+
+    private static ExportTask succeededTask(InMemoryExportTaskRepository repository,
+                                            LocalFileStorage storage, long ownerId) throws Exception {
+        ExportTask task = ExportTask.queued(StubHandler.CODE, ownerId, false);
+        repository.save(task);
+        task.markRunning();
+        Path file = storage.allocate("company-employee-owner-" + ownerId + ".xlsx");
+        Files.write(file, "excel".getBytes(StandardCharsets.UTF_8));
+        task.succeed(storage.complete(file));
+        return task;
     }
 
     private static ExportApplicationService service(InMemoryExportTaskRepository repository,

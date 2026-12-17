@@ -11,9 +11,9 @@ public class SensitiveDataConverterTest {
     public void maskSensitive() {
         SensitiveDataConverter converter = new SensitiveDataConverter();
         LoggingEvent event = new LoggingEvent();
-        event.setMessage("password=Admin@123 mobile=13812345678 email=abc@example.com");
+        event.setMessage("password=TestOnly@12345 mobile=13812345678 email=abc@example.com");
         String out = converter.convert(event);
-        assertFalse(out.contains("Admin@123"));
+        assertFalse(out.contains("TestOnly@12345"));
         assertTrue(out.contains("******"));
         assertTrue(out.contains("138****5678") || out.contains("****"));
     }

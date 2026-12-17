@@ -45,6 +45,12 @@ public class RemoteAuthFilter extends OncePerRequestFilter {
                 return;
             }
             LoginUser user = authGateway.currentUser(auth);
+            if (user.isMustChangePassword()) {
+                // 初始/引导密码未修改前，admin-service 全部接口拒绝访问；
+                // 改密走 user-service 的 /api/auth/change-password。
+                write(response, ErrorCode.FORBIDDEN, "请先修改初始密码");
+                return;
+            }
             UserContext.set(user);
             request.setAttribute("USER_TOKEN", auth);
             filterChain.doFilter(request, response);

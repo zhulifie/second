@@ -34,7 +34,7 @@ const pageNo = ref(1)
 const pageSize = ref(10)
 const username = ref('')
 async function load() {
-  const { data } = await userHttp.get('/api/users', { params: { username: username.value, pageNo: pageNo.value, pageSize: pageSize.value }, skipCrypto: true })
+  const { data } = await userHttp.get('/api/users', { params: { username: username.value, pageNo: pageNo.value, pageSize: pageSize.value } })
   if (data.code !== 0) return ElMessage.error(data.message)
   rows.value = data.data.records
   total.value = data.data.total

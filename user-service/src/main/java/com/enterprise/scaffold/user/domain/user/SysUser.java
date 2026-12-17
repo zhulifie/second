@@ -11,6 +11,7 @@ public class SysUser {
     private String email;
     private Integer status;
     private boolean superAdmin;
+    private boolean mustChangePassword;
     private LocalDateTime createdTime;
     private LocalDateTime updatedTime;
 
@@ -30,6 +31,8 @@ public class SysUser {
     public void setStatus(Integer status) { this.status = status; }
     public boolean isSuperAdmin() { return superAdmin; }
     public void setSuperAdmin(boolean superAdmin) { this.superAdmin = superAdmin; }
+    public boolean isMustChangePassword() { return mustChangePassword; }
+    public void setMustChangePassword(boolean mustChangePassword) { this.mustChangePassword = mustChangePassword; }
     public LocalDateTime getCreatedTime() { return createdTime; }
     public void setCreatedTime(LocalDateTime createdTime) { this.createdTime = createdTime; }
     public LocalDateTime getUpdatedTime() { return updatedTime; }

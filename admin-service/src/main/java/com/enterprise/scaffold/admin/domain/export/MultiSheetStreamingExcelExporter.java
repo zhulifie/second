@@ -79,7 +79,7 @@ public final class MultiSheetStreamingExcelExporter {
             return;
         }
         if (query != null && definition.queryType() != null && !definition.queryType().isInstance(query)) {
-            task.fail("查询参数类型不匹配，期望 " + definition.queryType().getName());
+            task.fail("查询参数类型不匹配");
             return;
         }
         List<? extends ExportSheet<?, ?>> sheets = definition.sheets();
@@ -108,6 +108,7 @@ public final class MultiSheetStreamingExcelExporter {
             workbook = workbookFactory.open(file);
 
             long processed = 0L;
+            boolean incomplete = false;
             int nextSheetNo = 0;
             Set<String> usedSheetNames = new HashSet<String>();
 
@@ -157,15 +158,21 @@ public final class MultiSheetStreamingExcelExporter {
                     // 总数大于 0 但一页都没查到：sheet 已经建了但还没 write，补一个空列表让表头写出来。
                     workbook.write(Collections.emptyList());
                 }
-                if (sheetProcessed < sheetTotal) {
-                    log.warn("分页结果少于总数, taskId={}, sheet={}, sheetProcessed={}, sheetTotal={}",
+                if (sheetProcessed != sheetTotal) {
+                    // 逐 sheet 校验：某个 sheet 少数据（或多数据）就整单失败，
+                    // 不再继续写后面的 sheet，下面会删掉半成品文件。
+                    // sheetTotal == 0 的空 sheet sheetProcessed 也是 0，不算不完整。
+                    log.error("多 sheet 导出数据不完整, taskId={}, sheet={}, sheetProcessed={}, sheetTotal={}",
                             taskId, sheet.sheetName(), sheetProcessed, sheetTotal);
+                    task.fail(ExportTask.INCOMPLETE_FAILURE_MESSAGE);
+                    incomplete = true;
+                    break;
                 }
             }
-            written = true;
+            written = !incomplete;
         } catch (Exception ex) {
             log.error("多 sheet 导出失败, taskId={}", taskId, ex);
-            task.fail(errorMessage(ex));
+            task.fail(ExportTask.GENERIC_FAILURE_MESSAGE);
         } finally {
             if (workbook != null) {
                 try {
@@ -173,7 +180,7 @@ public final class MultiSheetStreamingExcelExporter {
                 } catch (Exception closeEx) {
                     written = false;
                     log.warn("关闭 Excel 失败, taskId={}", taskId, closeEx);
-                    task.fail(errorMessage(closeEx));
+                    task.fail(ExportTask.GENERIC_FAILURE_MESSAGE);
                 }
             }
         }
@@ -185,7 +192,7 @@ public final class MultiSheetStreamingExcelExporter {
                 log.info("多 sheet 导出完成, taskId={}, file={}", taskId, stored);
             } catch (Exception ex) {
                 log.error("保存导出文件失败, taskId={}", taskId, ex);
-                task.fail(errorMessage(ex));
+                task.fail(ExportTask.GENERIC_FAILURE_MESSAGE);
                 fileStorage.deleteQuietly(file);
             }
         } else if (file != null) {
@@ -275,11 +282,4 @@ public final class MultiSheetStreamingExcelExporter {
         return ((ExportSheet) sheet).fetchPage(query, pageNo, pageSize);
     }
 
-    private static String errorMessage(Exception ex) {
-        String message = ex.getMessage();
-        if (message == null || message.trim().isEmpty()) {
-            return ex.getClass().getSimpleName();
-        }
-        return message;
-    }
 }

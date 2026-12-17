@@ -129,6 +129,7 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
     public ApprovalFlowView approve(Long flowId, String opinion) {
         LoginUser user = UserContext.require();
         ApprovalFlowDO flow = requireFlow(flowId);
+        requireNotApplicant(flow, user.getUserId());
         requireCurrentHandler(flow, user.getUserId());
         requireStatus(flow, ApprovalFlowStatus.APPROVING, "只有审批中的流程才能审批通过");
 
@@ -148,6 +149,7 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
     public ApprovalFlowView returnToApplicant(Long flowId, String opinion) {
         LoginUser user = UserContext.require();
         ApprovalFlowDO flow = requireFlow(flowId);
+        requireNotApplicant(flow, user.getUserId());
         requireCurrentHandler(flow, user.getUserId());
         requireStatus(flow, ApprovalFlowStatus.APPROVING, "只有审批中的流程才能退回");
 
@@ -170,6 +172,7 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
     public ApprovalFlowView reject(Long flowId, String opinion) {
         LoginUser user = UserContext.require();
         ApprovalFlowDO flow = requireFlow(flowId);
+        requireNotApplicant(flow, user.getUserId());
         requireCurrentHandler(flow, user.getUserId());
         requireStatus(flow, ApprovalFlowStatus.APPROVING, "只有审批中的流程才能拒绝");
 
@@ -190,14 +193,18 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
     @Transactional
     public ApprovalFlowView submitNext(Long flowId, Long nextHandlerId, String opinion) {
         LoginUser user = UserContext.require();
-        if (nextHandlerId == null) {
+        if (nextHandlerId == null || nextHandlerId.longValue() <= 0) {
             throw new BizException(ErrorCode.BAD_REQUEST, "必须指定下一手处理人");
         }
         ApprovalFlowDO flow = requireFlow(flowId);
+        requireNotApplicant(flow, user.getUserId());
         requireCurrentHandler(flow, user.getUserId());
         requireStatus(flow, ApprovalFlowStatus.APPROVING, "只有审批中的流程才能提交下一手");
         if (nextHandlerId.equals(user.getUserId())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "下一手处理人不能是自己");
+        }
+        if (nextHandlerId.equals(flow.getApplicantId())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "下一手处理人不能是发起人，发起人不能审批自己的申请");
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -328,7 +335,7 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
         if (!StringUtils.hasText(command.getTitle())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "title 不能为空");
         }
-        if (command.getFirstHandlerId() == null) {
+        if (command.getFirstHandlerId() == null || command.getFirstHandlerId().longValue() <= 0) {
             throw new BizException(ErrorCode.BAD_REQUEST, "必须指定第一手处理人");
         }
     }
@@ -425,6 +432,16 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
     private void requireApplicant(ApprovalFlowDO flow, Long userId) {
         if (!userId.equals(flow.getApplicantId())) {
             throw new BizException(ErrorCode.FORBIDDEN, "只有发起人可以执行该操作");
+        }
+    }
+
+    /**
+     * 禁自批兜底：审批动作（通过 / 退回 / 拒绝 / 提交下一手）的操作人不能是发起人。
+     * 即使历史数据已把当前处理人 / 待办转给了发起人，也在这里拦截。
+     */
+    private void requireNotApplicant(ApprovalFlowDO flow, Long userId) {
+        if (userId != null && userId.equals(flow.getApplicantId())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "发起人不能审批自己的申请");
         }
     }
 

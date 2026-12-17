@@ -21,6 +21,7 @@ public class SysUserDO {
     private String email;
     private Integer status;
     private Integer superAdmin;
+    private Integer mustChangePassword;
     private LocalDateTime createdTime;
     private LocalDateTime updatedTime;
 
@@ -40,6 +41,8 @@ public class SysUserDO {
     public void setStatus(Integer status) { this.status = status; }
     public Integer getSuperAdmin() { return superAdmin; }
     public void setSuperAdmin(Integer superAdmin) { this.superAdmin = superAdmin; }
+    public Integer getMustChangePassword() { return mustChangePassword; }
+    public void setMustChangePassword(Integer mustChangePassword) { this.mustChangePassword = mustChangePassword; }
     public LocalDateTime getCreatedTime() { return createdTime; }
     public void setCreatedTime(LocalDateTime createdTime) { this.createdTime = createdTime; }
     public LocalDateTime getUpdatedTime() { return updatedTime; }

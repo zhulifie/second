@@ -16,9 +16,9 @@ import { userHttp } from '../api/http'
 const roles = ref([])
 const perms = ref([])
 onMounted(async () => {
-  const r = await userHttp.get('/api/roles', { params: { pageNo: 1, pageSize: 50 }, skipCrypto: true })
+  const r = await userHttp.get('/api/roles', { params: { pageNo: 1, pageSize: 50 } })
   roles.value = r.data.data.records
-  const p = await userHttp.get('/api/roles/permissions', { skipCrypto: true })
+  const p = await userHttp.get('/api/roles/permissions')
   perms.value = p.data.data
 })
 </script>

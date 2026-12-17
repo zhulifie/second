@@ -56,7 +56,7 @@ public final class StatisticsReportExcelExporter {
             return;
         }
         if (query != null && handler.queryType() != null && !handler.queryType().isInstance(query)) {
-            task.fail("查询参数类型不匹配，期望 " + handler.queryType().getName());
+            task.fail("查询参数类型不匹配");
             return;
         }
 
@@ -95,14 +95,19 @@ public final class StatisticsReportExcelExporter {
             }
             if (totalPages > 0L && processed == 0L) {
                 writer.write(Collections.emptyList());
-            } else if (processed < groupedTotal) {
-                log.warn("统计报表分页结果少于分组总数, taskId={}, processed={}, groupedTotal={}",
-                        taskId, processed, groupedTotal);
             }
-            written = true;
+            if (processed != groupedTotal) {
+                // 少数据（或多数据）不能当成功：标记失败，下面会删掉半成品文件。
+                // groupedTotal == 0 时 processed 也是 0，空报表正常成功。
+                log.error("统计报表导出数据不完整, taskId={}, processed={}, groupedTotal={}",
+                        taskId, processed, groupedTotal);
+                task.fail(ExportTask.INCOMPLETE_FAILURE_MESSAGE);
+            } else {
+                written = true;
+            }
         } catch (Exception ex) {
             log.error("统计报表导出失败, taskId={}", taskId, ex);
-            task.fail(errorMessage(ex));
+            task.fail(ExportTask.GENERIC_FAILURE_MESSAGE);
         } finally {
             if (writer != null) {
                 try {
@@ -110,7 +115,7 @@ public final class StatisticsReportExcelExporter {
                 } catch (Exception closeEx) {
                     written = false;
                     log.warn("关闭 Excel 失败, taskId={}", taskId, closeEx);
-                    task.fail(errorMessage(closeEx));
+                    task.fail(ExportTask.GENERIC_FAILURE_MESSAGE);
                 }
             }
         }
@@ -122,7 +127,7 @@ public final class StatisticsReportExcelExporter {
                 log.info("统计报表导出完成, taskId={}, file={}", taskId, stored);
             } catch (Exception ex) {
                 log.error("保存导出文件失败, taskId={}", taskId, ex);
-                task.fail(errorMessage(ex));
+                task.fail(ExportTask.GENERIC_FAILURE_MESSAGE);
                 fileStorage.deleteQuietly(file);
             }
         } else if (file != null) {
@@ -150,11 +155,4 @@ public final class StatisticsReportExcelExporter {
         return ((StatisticsReportExportHandler) handler).fetchPage(query, pageNo, pageSize);
     }
 
-    private static String errorMessage(Exception ex) {
-        String message = ex.getMessage();
-        if (message == null || message.trim().isEmpty()) {
-            return ex.getClass().getSimpleName();
-        }
-        return message;
-    }
 }

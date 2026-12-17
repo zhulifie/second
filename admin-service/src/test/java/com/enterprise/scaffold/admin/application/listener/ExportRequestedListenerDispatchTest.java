@@ -78,7 +78,7 @@ public class ExportRequestedListenerDispatchTest {
     }
 
     private static ExportTaskStatus run(ExportRequestedListener listener, InMemoryExportTaskRepository tasks, String code) {
-        ExportTask task = ExportTask.queued(code);
+        ExportTask task = ExportTask.queued(code, 1L, false);
         tasks.save(task);
         listener.onExportRequested(new ExportRequestedEvent(listener, task.snapshot().getTaskId(), code, "q"));
         return task.snapshot().getStatus();
